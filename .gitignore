@@ -1,0 +1,8 @@
+# Build artifacts
+*.o
+/ipmifand
+/systemd/ipmifand.service
+
+# Editor / agent local state
+/.vscode/
+/.claude/

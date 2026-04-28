@@ -1,0 +1,19 @@
+[Unit]
+Description=IPMI fan daemon
+Documentation=https://github.com/vowstar/ipmifand
+After=network.target
+ConditionPathExists=@SYSCONFDIR@/ipmifand/ipmifand.conf
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/ipmifand -c @SYSCONFDIR@/ipmifand/ipmifand.conf
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=10s
+KillSignal=SIGTERM
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
