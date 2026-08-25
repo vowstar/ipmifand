@@ -1,145 +1,215 @@
 # ipmifand
 
-A small C daemon that drives Supermicro IPMI fan zones from CPU
-temperature (`ipmitool sensor`) and disk temperature (`smartctl`).
-Single binary, INI-configured, shipped as a systemd service.
+A small C daemon that drives Supermicro IPMI fan zones from CPU and disk
+temperatures. It is a single INI-configured binary with no link-time
+dependency beyond libc.
 
-## Features
+## Profiles
 
-- Two independent fan zones (`cpu`, `peri`) with separate update
-  intervals, PWM bounds, and temperature curves.
-- Disk temperature via `smartctl` directly (no `hddtemp` dependency,
-  works for SATA / SAS / NVMe via the same path).
-- Linear-interpolated temperature -> PWM curves defined in INI.
-- Restores BIOS automatic fan control on graceful exit so the
-  hardware does not sit at the last manual PWM after the daemon
-  stops.
-- Zero compile-time dependencies beyond libc.
-
-## Build
+Choose by the DMI model printed by:
 
 ```sh
-make
+cat /sys/class/dmi/id/board_vendor /sys/class/dmi/id/board_name
 ```
 
-Build flags honor `CC`, `CFLAGS`, `LDFLAGS`, `PREFIX`, `SYSCONFDIR`,
-`UNITDIR`, `DESTDIR`. Default `PREFIX=/usr/local`.
+| Profile | Required baseboard | Controller contract | Duty |
+|---|---|---|---|
+| `supermicro_x10drc` | Supermicro X10DRC | v0.2 command templates | 0..255 raw byte |
+| `supermicro_x10dru-i+` | Supermicro X10DRU-i+ | built-in verified dual-zone controller | 0..100 percent |
+
+`profile = supermicro_x10dru-i+` enables the fail-safe controller for the
+Supermicro X10DRU-i+:
+
+- Waits internally for `/dev/ipmi0` and the BMC, with no network dependency.
+- Pins every BMC read and write to `ipmitool -I open -d 0`: CPU temperature,
+  fan RPM, fan mode, and both zone duties all use the local KCS device.
+- Serializes mode and zone writes with the X10DRU-i+ BMC settle interval, then
+  requires readback of Full mode and both requested duties.
+- Starts in Full mode with zone 0 and zone 1 at 100%.
+- Requires consecutive complete CPU, disk, fan RPM, and duty-readback samples
+  before lowering fan speed.
+- Calculates independent CPU and disk requests, then applies their maximum to
+  both zones. This does not assume a chassis-specific physical zone mapping.
+- Limits X10 PWM duty to 0 through 100 and rejects invalid configuration.
+- Requires each temperature curve to rise monotonically and end at 100% duty.
+- Raises speed immediately. A decrease requires configurable temperature
+  hysteresis, a stability delay, and a fresh complete health sample.
+- Forces both zones to 100% after a required sensor, disk, RPM, command, write,
+  or readback failure. External command timeouts kill the whole process group.
+- Leaves verified Full mode with both zones at 100% whenever the daemon is no
+  longer actively controlling the X10DRU-i+ profile.
+
+`profile = supermicro_x10drc` selects the command-template controller for the
+Supermicro X10DRC deployment. It supports `[cpu]`, `[peri]`, `fan_cmd`,
+`restore_cmd`, and 0 through 255 PWM curves.
+
+A v0.2 configuration without `profile` keeps its original command-template
+behavior and automatic `/sys/block` disk discovery. It is not silently relabeled
+as X10DRC and therefore has no DMI model gate. After verifying the board, add
+`profile = supermicro_x10drc` to opt into the explicit model contract.
+
+## Build and test
+
+```sh
+make clean && make
+make check
+./ipmifand -h
+./ipmifand -V
+./ipmifand -n -c conf/ipmifand.conf
+```
+
+`make check` covers curve evaluation, bounded process execution, the observed
+Supermicro SDR fan format, RPM failure, strict CPU output, four required disks,
+X10 mode/duty readback with a fake IPMI backend, and v0.2 config compatibility.
+The `-n` path is one-shot and executes no `ipmitool` or `smartctl` command.
+The X10DRU-i+ config accepts no `source`, `sensor_cmd`, `fan_cmd`, or
+`restore_cmd`. The profile itself fixes CPU sensor reads to local IPMI and
+disk-temperature reads to SMART. Command templates remain only for X10DRC and
+v0.2 compatibility.
+
+External commands are bounded in v0.3. The X10DRU-i+ sample uses a four-second
+timeout. X10DRC and v0.2 configurations that omit `command_timeout` receive the
+more tolerant 30-second default for BMC network commands.
 
 ## Install
 
 ```sh
 sudo make install
 sudo systemctl daemon-reload
-sudo systemctl enable --now ipmifand
+sudo systemctl enable --now ipmifand.service
 ```
+
+There is exactly one daemon and one service. The configuration `profile` is the
+only hardware-behavior selector; the unit never names or assumes X10.
+
+The installed unit preserves the X10DRC deployment's network ordering by
+default. On an X10DRU-i+ host that must begin starting before `rc.local`,
+install the optional ordering-only drop-in and add the same service to
+`sysinit.target`:
+
+```sh
+sudo install -Dm644 systemd/ipmifand-early-start.conf \
+  /etc/systemd/system/ipmifand.service.d/early-start.conf
+sudo systemctl daemon-reload
+sudo systemctl disable ipmifand.service
+sudo systemctl add-wants sysinit.target ipmifand.service
+sudo systemctl start ipmifand.service
+```
+
+The drop-in changes only boot ordering; it does not select a hardware profile.
+For `supermicro_x10dru-i+`, the daemon itself loads `ipmi_si` and
+`ipmi_devintf`, waits for the local BMC, and establishes Full/100 before
+lowering duty. The process records its active profile in a root-only `/run`
+marker. Abnormal systemd cleanup uses that marker rather than rereading a
+possibly changed configuration, and sends X10DRU-i+ raw commands only for the
+process that actually ran that profile.
 
 Files installed:
 
-| Path                                               | Source                  |
-|----------------------------------------------------|-------------------------|
-| `$(PREFIX)/bin/ipmifand`                           | `ipmifand`              |
-| `$(PREFIX)/lib/systemd/system/ipmifand.service`    | `systemd/...service.in` |
-| `$(SYSCONFDIR)/ipmifand/ipmifand.conf`             | `conf/ipmifand.conf` (only on first install; otherwise `.conf.new`) |
+| Path | Source |
+|---|---|
+| `$(PREFIX)/bin/ipmifand` | `ipmifand` |
+| `$(UNITDIR)/ipmifand.service` | the only service unit |
+| `$(SYSCONFDIR)/ipmifand/ipmifand.conf` | sample config |
 
-Existing config is never overwritten; a new sample lands beside it
-as `ipmifand.conf.new` for you to diff and merge.
+An existing config is never overwritten. A new sample is installed as
+`ipmifand.conf.new`.
 
-## Runtime Dependencies
+## Runtime dependencies
 
-- `ipmitool` (`net-analyzer/ipmitool` on Gentoo, `ipmitool` on
-  Debian/Arch)
-- `smartmontools` for `smartctl` (only required if any zone uses
-  `source = disk`)
-- Linux with `/sys/block/` (any modern kernel)
+- `ipmitool`
+- `smartmontools`
+- Linux local IPMI support and `/dev/ipmi0` for `supermicro_x10dru-i+`
 
-The daemon must run as root because `ipmitool` needs `/dev/ipmi0`
-and `smartctl` needs raw block-device access.
+The daemon runs as root because local IPMI and raw disk access require it. The
+X10DRU-i+ profile never needs a BMC address, username, or password.
 
-## Configuration
+## X10DRU-i+ configuration
 
-Default location: `/etc/ipmifand/ipmifand.conf`. Override with
-`ipmifand -c /path/to/file`.
+The shipped sample is a conservative dual-socket, four-disk, eight-fan profile.
+Its validated baseline is 34%, and its CPU and disk curves rise to 100% at 65C
+and 48C respectively. Review these required fields before activation:
 
 ```ini
 [global]
-tick = 1
-restore_cmd     = ipmitool raw 0x30 0x45 0x01 0x00
-restore_on_exit = 1
+profile               = supermicro_x10dru-i+
+pwm_floor             = 34
+expected_fans          = 8
+fan_min_rpm            = 500
+startup_valid_samples = 3
+down_hysteresis        = 2
+down_delay             = 60
 
 [cpu]
-interval   = 3
-pwm_min    = 8
-pwm_max    = 255
-source     = cmd
-sensor_cmd = ipmitool sensor | grep CPU | grep -Po 'Temp\s+\|\s+[0-9]+' | grep -Po '[0-9]+'
-fan_cmd    = ipmitool raw 0x30 0x70 0x66 0x01 0x00 0x%02x
-curve      = 0:8 40:8 45:20 60:70 65:255 70:255
+expected_readings = 2
 
 [peri]
-interval = 10
-pwm_min  = 8
-pwm_max  = 255
-source   = disk
-fan_cmd  = ipmitool raw 0x30 0x70 0x66 0x01 0x01 0x%02x
-curve    = 0:8 40:8 45:30 50:70 60:255 70:255
+expected_disks = 4
+devices = /dev/sda /dev/sdb /dev/sdc /dev/sdd
 ```
 
-### Curve format
-
-Whitespace-separated `temp:pwm` pairs, ascending in `temp`. Below
-the first point the PWM is held flat; above the last point likewise.
-Between points the daemon linearly interpolates and clamps to
-`[pwm_min, pwm_max]`.
-
-```
-0:8 40:8 45:20 60:70 65:255 70:255
-```
-
-### `source = cmd` vs `source = disk`
-
-- `cmd`: run `sensor_cmd` and take the maximum integer found across
-  all output lines. Suitable for reading IPMI sensor output.
-- `disk`: enumerate physical disks under `/sys/block` (`sd*`, `hd*`,
-  `nvme*n*`) and parse `smartctl -A` output. Reports the maximum
-  temperature across all disks.
-
-### `restore_cmd`
-
-Run on graceful shutdown (`SIGINT`/`SIGTERM`/`SIGHUP`). On Supermicro
-X10/X11 boards the default `0x30 0x45 0x01 0x00` returns the BMC to
-"Normal" mode (BIOS-driven thermal management). Replace with the
-equivalent for your board if you are not on Supermicro, or set
-`restore_on_exit = 0` to leave fans at the last manual PWM.
+Every listed disk must return a plausible SMART temperature. Every expected fan
+must appear as healthy and report at least `fan_min_rpm`. Missing devices do not
+silently disappear from control authority. Disk temperatures use `smartctl`
+because ATA/NVMe SMART data is not exposed through `/dev/ipmi0`.
 
 ## CLI
 
+```text
+-h, --help          show help
+-c, --config PATH   configuration file
+-n, --dry-run       validate and log one cycle without hardware access
+-v, --verbose       verbose logging
+-V, --version       print version and exit
+    --check-config  validate configuration without hardware access
+    --check-platform  verify profile against DMI without fan writes
+    --service-cleanup RESULT  profile-aware systemd cleanup helper
 ```
-ipmifand [options]
 
-  -h, --help          show help
-  -c, --config PATH   configuration file
-  -n, --dry-run       log commands without executing them
-  -v, --verbose       verbose logging
-  -V, --version       print version and exit
+`--service-cleanup` is an internal systemd helper. On a failed service result it
+uses the active-process marker: `supermicro_x10drc` sends no built-in X10DRU-i+
+raw commands, while `supermicro_x10dru-i+` establishes verified Full mode with
+both zones at 100%. A successful result is already handled by the main process.
+
+## Debian package
+
+Tagged releases attach an amd64 `.deb` built in Ubuntu 20.04 for compatibility
+with that system and newer Debian-family distributions. Installing the package
+adds the daemon, the single unit, the conffile, and the optional early-ordering
+drop-in as documentation. It does not enable or start the service. Review
+`/etc/ipmifand/ipmifand.conf` before activation.
+
+In a Debian package installation, the drop-in example is available at
+`/usr/share/doc/ipmifand/ipmifand-early-start.conf`.
+
+The Makefile remains `DESTDIR`, `PREFIX`, `SYSCONFDIR`, and `UNITDIR` aware for
+other packagers. A package can stage files without maintainer-side systemd
+calls, for example:
+
+```sh
+make DESTDIR="$pkgdir" PREFIX=/usr SYSCONFDIR=/etc \
+     UNITDIR=/lib/systemd/system install
 ```
+
+Do not run `systemctl` from the package build.
 
 ## Hardware compatibility
 
-Tested on Supermicro X10 / X11. The Supermicro raw command frames
-(`raw 0x30 0x70 0x66 ...` for PWM, `raw 0x30 0x45 ...` for mode) do
-not work on non-Supermicro boards. The framework itself is generic:
-override `fan_cmd` and `restore_cmd` in `ipmifand.conf` for other
-vendors. If you build a vendor profile that works, please send a PR
-adding it to `conf/`.
+The profile names match the DMI baseboard model reported by
+`dmidecode -s baseboard-product-name`. `supermicro_x10dru-i+` uses only
+`/dev/ipmi0` for BMC sensor reads and raw frames, with strict 0 through 100
+percentages. `supermicro_x10drc` retains the
+v0.2 command-template and 0 through 255 contract. The daemon rejects a profile
+whose model does not match the running machine.
 
 ## Third-party libraries
 
-| Path                       | Library            | License      |
-|----------------------------|--------------------|--------------|
-| `third_party/inih/`        | benhoyt/inih       | BSD-3-Clause |
-| `third_party/argparse/`    | cofyc/argparse     | MIT          |
+| Path | Library | License |
+|---|---|---|
+| `third_party/inih/` | benhoyt/inih | BSD-3-Clause |
+| `third_party/argparse/` | cofyc/argparse | MIT |
 
-Vendored verbatim. Upstream license texts kept beside each source.
+Vendored files retain their upstream license texts and headers.
 
 ## License
 
