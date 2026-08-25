@@ -1,0 +1,8 @@
+ipmifand (0.3.0) unstable; urgency=medium
+
+  * Add a fail-safe local-IPMI profile with verified dual-zone control.
+  * Preserve the Supermicro X10DRC v0.2 configuration and runtime behavior.
+  * Keep one profile-driven service with an optional early-boot drop-in.
+  * Ship an inert-by-default Debian package and tagged release workflow.
+
+ -- Huang Rui <vowstar@gmail.com>  Tue, 25 Aug 2026 18:17:10 +0800

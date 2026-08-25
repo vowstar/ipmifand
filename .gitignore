@@ -2,7 +2,18 @@
 *.o
 /ipmifand
 /systemd/ipmifand.service
+/tests/test_core
+
+# Debian package artifacts
+/debian/.debhelper/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/*.debhelper
+/debian/*.debhelper.log
+/debian/*.substvars
+/debian/ipmifand/
 
 # Editor / agent local state
 /.vscode/
 /.claude/
+/CLAUDE.local.md

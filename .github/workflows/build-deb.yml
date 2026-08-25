@@ -1,0 +1,83 @@
+name: build-deb
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:20.04
+    permissions:
+      contents: read
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
+            build-essential debhelper devscripts dpkg-dev git lintian
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check tag version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "v$(dpkg-parsechangelog -SVersion)" = "$GITHUB_REF_NAME"
+
+      - name: Build and smoke test
+        run: |
+          version=$(dpkg-parsechangelog -SVersion)
+          make clean
+          make
+          ./ipmifand -h >/dev/null
+          ./ipmifand -V | grep -F "$version"
+          ./ipmifand -n -c conf/ipmifand.conf
+          make check
+
+      - name: Build the Debian package
+        run: dpkg-buildpackage -b -us -uc
+
+      - name: Inspect the package
+        run: |
+          dpkg-deb -I ../ipmifand_*_*.deb
+          contents=$(dpkg-deb -c ../ipmifand_*_*.deb)
+          printf '%s\n' "$contents" | grep -E \
+            'usr/sbin/ipmifand|etc/ipmifand|systemd/system/ipmifand'
+          services=$(printf '%s\n' "$contents" | awk \
+            '$6 ~ /lib\/systemd\/system\/.*[.]service$/ { print $6 }')
+          test "$services" = './lib/systemd/system/ipmifand.service'
+          lintian --profile debian ../ipmifand_*.changes
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          mv ../ipmifand_*_*.deb ../ipmifand-dbgsym_*.ddeb \
+            ../ipmifand_*.buildinfo ../ipmifand_*.changes dist/
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ipmifand-deb
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ipmifand-deb
+          path: dist
+
+      - name: Attach Debian package to release
+        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
+        with:
+          files: dist/*_*.deb

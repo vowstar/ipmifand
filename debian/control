@@ -1,0 +1,20 @@
+Source: ipmifand
+Section: admin
+Priority: optional
+Maintainer: Huang Rui <vowstar@gmail.com>
+Build-Depends: debhelper-compat (= 12)
+Standards-Version: 4.5.1
+Rules-Requires-Root: no
+Homepage: https://github.com/vowstar/ipmifand
+
+Package: ipmifand
+Architecture: linux-any
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+         ipmitool,
+         smartmontools,
+         kmod
+Description: fail-safe IPMI fan controller for Supermicro servers
+ Small systemd-managed daemon that adjusts Supermicro fan zones from CPU and
+ disk temperatures. It uses the local IPMI device and smartctl, avoiding BMC
+ network credentials.

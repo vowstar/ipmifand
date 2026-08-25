@@ -1,0 +1,19 @@
+#!/usr/bin/make -f
+
+VERSION := $(shell dpkg-parsechangelog -SVersion)
+BUILD_OPTIONS := VERSION=$(VERSION) PREFIX=/usr BINDIR=/usr/sbin \
+	SYSCONFDIR=/etc UNITDIR=/lib/systemd/system
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	dh_auto_build -- $(BUILD_OPTIONS)
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/ipmifand -- $(BUILD_OPTIONS)
+
+# Fan control is hardware-specific. Installing a package must not take over
+# the machine before its configuration has been reviewed.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start
