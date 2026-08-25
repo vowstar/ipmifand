@@ -13,6 +13,9 @@ int log_verbose = 0;
 
 static void emit(FILE *out, const char *level, const char *fmt, va_list ap)
 {
+    if (!fmt) {
+        return;
+    }
     char ts[32];
     time_t now = time(NULL);
     struct tm tm;

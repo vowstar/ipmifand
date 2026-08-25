@@ -1,0 +1,8 @@
+#!/bin/sh
+
+case "$2" in
+    /dev/missing) exit 2 ;;
+esac
+
+echo '194 Temperature_Celsius 0x0022 100 100 000 Old_age Always - 37'
+exit 0

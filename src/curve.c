@@ -6,6 +6,8 @@
 #include "curve.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,15 +33,18 @@ int curve_parse(curve_t *c, const char *spec)
         }
 
         char *end = NULL;
+        errno = 0;
         long t = strtol(p, &end, 10);
-        if (end == p || *end != ':') {
+        if (errno != 0 || end == p || *end != ':' ||
+            t < INT_MIN || t > INT_MAX) {
             free(pts);
             return -1;
         }
         p = end + 1;
 
+        errno = 0;
         long w = strtol(p, &end, 10);
-        if (end == p) {
+        if (errno != 0 || end == p || w < INT_MIN || w > INT_MAX) {
             free(pts);
             return -1;
         }

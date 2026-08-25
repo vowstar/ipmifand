@@ -7,10 +7,12 @@
 #define IPMIFAND_DISK_TEMP_H
 
 /*
- * Enumerate physical disks under /sys/block and read their
- * temperature via smartctl. Returns the maximum temperature, or -1
- * if no disk reported a temperature.
+ * Read every whitespace/comma-separated device in devices via smartctl.
+ * All expected_disks must report a plausible temperature (0..100C).
+ * Returns the maximum temperature, or -1 if any disk is missing, times out,
+ * or has no temperature.  found receives the number with valid readings.
  */
-int disk_temp_max(void);
+int disk_temp_max(const char *devices, int expected_disks, int timeout_sec,
+                  int *found);
 
 #endif

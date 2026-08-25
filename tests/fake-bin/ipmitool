@@ -1,0 +1,61 @@
+#!/bin/sh
+
+if [ "$1 $2 $3 $4" != "-I open -d 0" ]; then
+    echo 'local IPMI interface was not pinned to /dev/ipmi0' >&2
+    exit 64
+fi
+shift 4
+
+if [ "$1 $2 $3 $4" = "sensor reading CPU1 Temp CPU2 Temp" ]; then
+    printf 'CPU1 Temp        | 44\nCPU2 Temp        | 45\n'
+    exit 0
+fi
+
+if [ "$1 $2" = "mc info" ]; then
+    echo 'Device ID                 : 32'
+    exit 0
+fi
+
+if [ "$*" = "raw 0x30 0x45 0x00" ]; then
+    echo " ${FAKE_MODE:-01}"
+    exit 0
+fi
+
+case "$*" in
+    "raw 0x30 0x70 0x66 0x00 0x00" | \
+    "raw 0x30 0x70 0x66 0x00 0x01")
+        echo " ${FAKE_DUTY:-64}"
+        exit 0
+        ;;
+esac
+
+if [ "$*" = "raw 0x30 0x45 0x01 0x00" ]; then
+    echo 'Invalid data field in request' >&2
+    exit 1
+fi
+
+case "$*" in
+    "raw 0x30 0x45 0x01 0x01" | \
+    "raw 0x30 0x70 0x66 0x01 0x00 0x64" | \
+    "raw 0x30 0x70 0x66 0x01 0x01 0x64" | \
+    "raw 0x30 0x70 0x66 0x01 0x00 0x22" | \
+    "raw 0x30 0x70 0x66 0x01 0x01 0x22")
+        exit 0
+        ;;
+    raw\ *)
+        echo "unexpected local IPMI raw frame: $*" >&2
+        exit 65
+        ;;
+esac
+
+if [ "$1 $2 $3" = "sdr type Fan" ]; then
+    i=1
+    while [ "$i" -le 8 ]; do
+        printf 'FAN%d | 4%dh | ok  | 29.%d | 6700 RPM\n' "$i" "$i" "$i"
+        i=$((i + 1))
+    done
+    echo 'FAN9 | 49h | ns  | 29.9 | No Reading'
+    exit 0
+fi
+
+exit 1

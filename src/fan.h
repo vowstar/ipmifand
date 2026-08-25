@@ -6,17 +6,34 @@
 #ifndef IPMIFAND_FAN_H
 #define IPMIFAND_FAN_H
 
-/*
- * Substitute %02x in `cmd_template` with `pwm` (0..255), then run it
- * via system(). When `dry_run` is true, only log the resolved
- * command. Returns 0 on success.
- */
-int fan_set_pwm(const char *cmd_template, int pwm, int dry_run);
+#include <signal.h>
+
+/* Load local-IPMI kernel modules for the Supermicro profile only. */
+void fan_prepare_local_ipmi(int timeout_sec, int dry_run);
+
+/* Wait for the local IPMI character device and a responsive BMC. */
+int fan_wait_ready(const char *device, int startup_timeout,
+                   int command_timeout, int dry_run,
+                   const volatile sig_atomic_t *stop);
 
 /*
- * Run `cmd` via system(). When `dry_run` is true, only log the
- * command. Returns 0 on success.
+ * Supermicro X10/X11 safety operations.  Duty is a percentage, strictly
+ * 0..100.  fan_apply_pwm writes both zone 0 and zone 1 and verifies both via
+ * raw readback before reporting success.
  */
-int fan_run(const char *cmd, int dry_run);
+int fan_apply_pwm(int duty, int timeout_sec, int dry_run);
+int fan_verify_pwm(int expected_duty, int timeout_sec, int dry_run);
+int fan_verify_full_mode(int timeout_sec, int dry_run);
+int fan_force_full(int timeout_sec, int dry_run);
+
+/* Require exactly expected_fans healthy RPM readings at or above min_rpm. */
+int fan_check_rpm(int expected_fans, int min_rpm, int timeout_sec,
+                  int dry_run);
+int fan_validate_rpm_output(char *output, int expected_fans, int min_rpm);
+
+/* Command-template path used by the Supermicro X10DRC profile and v0.2. */
+int fan_template_set(const char *cmd_template, int pwm, int timeout_sec,
+                     int dry_run);
+int fan_template_run(const char *command, int timeout_sec, int dry_run);
 
 #endif

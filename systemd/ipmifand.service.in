@@ -1,5 +1,5 @@
 [Unit]
-Description=IPMI fan daemon
+Description=Profile-driven IPMI fan daemon
 Documentation=https://github.com/vowstar/ipmifand
 After=network.target
 ConditionPathExists=@SYSCONFDIR@/ipmifand/ipmifand.conf
@@ -7,13 +7,16 @@ ConditionPathExists=@SYSCONFDIR@/ipmifand/ipmifand.conf
 [Service]
 Type=simple
 ExecStart=@BINDIR@/ipmifand -c @SYSCONFDIR@/ipmifand/ipmifand.conf
+ExecStopPost=-@BINDIR@/ipmifand --service-cleanup ${SERVICE_RESULT}
 Restart=on-failure
 RestartSec=5s
-TimeoutStopSec=10s
+TimeoutStopSec=45s
 KillSignal=SIGTERM
 NoNewPrivileges=true
 ProtectHome=true
 PrivateTmp=true
+RuntimeDirectory=ipmifand
+RuntimeDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target
