@@ -23,7 +23,7 @@
 #include "runtime_profile.h"
 
 #ifndef IPMIFAND_VERSION
-#define IPMIFAND_VERSION "0.4.0"
+#define IPMIFAND_VERSION "0.4.1"
 #endif
 
 #ifndef IPMIFAND_DEFAULT_CONF
@@ -389,7 +389,7 @@ static int qualify_and_leave_failsafe(const config_t *cfg,
 static int enter_fault_recovery(const config_t *cfg, runtime_state_t *state,
                                 const char *reason, int dry_run)
 {
-    log_err("%s; entering Full/100%% fail-safe", reason);
+    log_err("%s, entering the profile 100%% fail-safe", reason);
     if (establish_failsafe(cfg, state, dry_run) != 0) {
         return -1;
     }
@@ -449,6 +449,19 @@ static int template_loop(const config_t *cfg)
     return 0;
 }
 
+static int apply_builtin_failsafe(const profile_descriptor_t *profile,
+                                  int dry_run)
+{
+    if (!profile || profile->backend == PROFILE_BACKEND_COMMAND_TEMPLATE ||
+        profile->cleanup_command_timeout <= 0) {
+        log_err("profile has no valid built-in cleanup contract");
+        return -1;
+    }
+    fan_prepare_local_ipmi(profile->cleanup_command_timeout, dry_run);
+    return fan_force_full(profile->backend, profile->cleanup_command_timeout,
+                          dry_run);
+}
+
 static int apply_profile_failsafe(const config_t *cfg, int dry_run)
 {
     const profile_descriptor_t *profile = profile_descriptor(cfg->profile);
@@ -457,8 +470,7 @@ static int apply_profile_failsafe(const config_t *cfg, int dry_run)
                  "fail-safe action");
         return 0;
     }
-    fan_prepare_local_ipmi(cfg->command_timeout, dry_run);
-    return fan_force_full(profile->backend, cfg->command_timeout, dry_run);
+    return apply_builtin_failsafe(profile, dry_run);
 }
 
 static int service_cleanup(const char *service_result, int dry_run)
@@ -487,8 +499,7 @@ static int service_cleanup(const char *service_result, int dry_run)
         if (verify_hardware_profile(active_profile, 1) != 0) {
             rc = -1;
         } else {
-            fan_prepare_local_ipmi(4, dry_run);
-            rc = fan_force_full(profile->backend, 4, dry_run);
+            rc = apply_builtin_failsafe(profile, dry_run);
         }
     }
     if (!dry_run && rc == 0 &&
@@ -837,7 +848,8 @@ shutdown:
         log_info("graceful shutdown: applying the profile's 100%% fail-safe");
         result = apply_profile_failsafe(&cfg, dry_run) == 0 ? 0 : 1;
     } else if (!graceful) {
-        log_err("abnormal exit: retaining/attempting Full 100%% fail-safe");
+        log_err("abnormal exit: retaining the profile marker and attempting "
+                "the profile 100%% fail-safe");
         (void)apply_profile_failsafe(&cfg, dry_run);
         result = 1;
     }

@@ -31,6 +31,9 @@ typedef struct {
     profile_backend_t backend;
     int duty_max;
     int minimum_safe_duty;
+    int minimum_command_timeout;
+    int maximum_command_timeout;
+    int cleanup_command_timeout;
     int decrease_settle_seconds;
     int required_fan_readings;
     const char *cpu_sensors[PROFILE_MAX_CPU_SENSORS];

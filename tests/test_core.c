@@ -268,6 +268,7 @@ static int test_profiles(void)
                    x10drc->backend == PROFILE_BACKEND_COMMAND_TEMPLATE &&
                    x10dru && x10dru->duty_max == 100 &&
                    x10dru->backend == PROFILE_BACKEND_X10DRU_I_PLUS &&
+                   x10dru->cleanup_command_timeout == 4 &&
                    x10dru->decrease_settle_seconds == 5 &&
                    x10dru->cpu_sensor_count == 2 &&
                    !strcmp(x10dru->cpu_sensors[0], "CPU1 Temp") &&
@@ -275,6 +276,9 @@ static int test_profiles(void)
                    x570 && x570->duty_max == 100 &&
                    x570->backend == PROFILE_BACKEND_X570D4U_2L2T &&
                    x570->minimum_safe_duty == 50 &&
+                   x570->minimum_command_timeout == 10 &&
+                   x570->maximum_command_timeout == 10 &&
+                   x570->cleanup_command_timeout == 10 &&
                    x570->decrease_settle_seconds == 10 &&
                    x570->required_fan_readings == 6 &&
                    x570->cpu_sensor_count == 1 &&

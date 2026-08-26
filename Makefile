@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
-VERSION    ?= 0.4.0
+VERSION    ?= 0.4.1
 
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
@@ -90,6 +90,8 @@ check: all $(TEST_BIN)
 	! ./$(BIN) --check-config -c tests/reject-x10dru-no-full.conf
 	! ./$(BIN) --check-config -c tests/reject-x10dru-unreachable-curve.conf
 	! ./$(BIN) --check-config -c tests/reject-asrock-duty-floor.conf
+	! ./$(BIN) --check-config -c tests/reject-asrock-command-timeout.conf
+	! ./$(BIN) --check-config -c tests/reject-asrock-command-timeout-high.conf
 	! ./$(BIN) --check-config -c tests/reject-asrock-fan-count.conf
 	! ./$(BIN) --check-config -c tests/reject-asrock-sensor-count.conf
 	./$(BIN) -n -c conf/ipmifand.conf

@@ -1,84 +1,64 @@
 # ipmifand
 
-A small C daemon that drives model-gated IPMI fan controllers from CPU and
-disk temperatures. It is a single INI-configured binary with no link-time
-dependency beyond libc.
+ipmifand reads CPU and disk temperatures and controls server fans through
+IPMI. One binary and one `ipmifand.service` support every hardware profile.
+The binary links only libc and runs `ipmitool` and `smartctl` as external
+commands.
 
 ## Profiles
 
-Choose by the DMI model printed by:
+Select a profile from the DMI values reported by the board.
 
 ```sh
 cat /sys/class/dmi/id/board_vendor /sys/class/dmi/id/board_name
 ```
 
-| Profile | Required baseboard | Controller contract | Duty |
+| Profile | Required baseboard | Fan control | Duty range |
 |---|---|---|---|
-| `supermicro_x10drc` | Supermicro X10DRC | v0.2 command templates | 0..255 raw byte |
-| `supermicro_x10dru-i+` | Supermicro X10DRU-i+ | built-in verified dual-zone controller | 0..100 percent |
-| `asrockrack_x570d4u-2l2t` | ASRockRack X570D4U-2L2T | built-in 16-byte OEM controller | 0..100 percent |
+| `supermicro_x10drc` | Supermicro X10DRC | Configured command templates | 0 to 255 |
+| `supermicro_x10dru-i+` | Supermicro X10DRU-i+ | Local IPMI with two verified zones | 0 to 100 percent |
+| `asrockrack_x570d4u-2l2t` | ASRockRack X570D4U-2L2T | Local AST2500 IPMI commands containing sixteen bytes | 50 to 100 percent |
 
-`profile = supermicro_x10dru-i+` enables the fail-safe controller for the
-Supermicro X10DRU-i+:
+The named profiles require an exact DMI vendor and board match. A v0.2
+configuration without `profile` keeps its command templates, automatic disk
+discovery, and previous behavior without a DMI check.
 
-- Waits internally for `/dev/ipmi0` and the BMC, with no network dependency.
-- Pins every BMC read and write to `ipmitool -I open -d 0`: CPU temperature,
-  fan RPM, fan mode, and both zone duties all use the local KCS device.
-- Serializes mode and zone writes with the X10DRU-i+ BMC settle interval, then
-  requires readback of Full mode and both requested duties.
-- Starts in Full mode with zone 0 and zone 1 at 100%.
-- Requires consecutive complete CPU, disk, fan RPM, and duty-readback samples
-  before lowering fan speed.
-- Calculates independent CPU and disk requests, then applies their maximum to
-  both zones. This does not assume a chassis-specific physical zone mapping.
-- Limits X10 PWM duty to 0 through 100 and rejects invalid configuration.
-- Requires each temperature curve to rise monotonically and end at 100% duty.
-- Raises speed immediately. A decrease requires configurable temperature
-  hysteresis, a stability delay, and a fresh complete health sample.
-- Forces both zones to 100% after a required sensor, disk, RPM, command, write,
-  or readback failure. External command timeouts kill the whole process group.
-- Leaves verified Full mode with both zones at 100% whenever the daemon is no
-  longer actively controlling the X10DRU-i+ profile.
+The two local profiles included in the binary use `ipmitool -I open -d 0` through
+`/dev/ipmi0`. They do not accept a BMC address or credentials.
 
-`profile = supermicro_x10drc` selects the command-template controller for the
-Supermicro X10DRC deployment. It supports `[cpu]`, `[peri]`, `fan_cmd`,
-`restore_cmd`, and 0 through 255 PWM curves.
+| Event | Local profile behavior |
+|---|---|
+| Start | Apply 100 percent and pass the profile's available readback checks before normal control |
+| Temperature rise | Apply the higher CPU or disk request immediately |
+| Temperature fall | Wait for hysteresis and stability, write the lower duty, wait for the profile settle time, then check RPM and controller state again |
+| Sensor, disk, RPM, command, write, or readback failure | Return to 100 percent and repeat startup checks |
+| Stop | Apply 100 percent and pass the profile's available readback checks before exit |
 
-`profile = asrockrack_x570d4u-2l2t` selects the exact ASRock Rack
-X570D4U-2L2T contract:
+Required disks must all return valid SMART temperatures. Required fan sensors
+must all report at least `fan_min_rpm`. A command timeout terminates its whole
+process group.
 
-- Uses only `ipmitool -I open -d 0` through `/dev/ipmi0`; no BMC address or
-  credentials are accepted.
-- Reads the exact `CPU Temp` BMC sensor and requires every explicitly listed
-  SMART disk temperature.
-- Expands one policy duty into a complete 16-byte AST2500 vector. The mode and
-  duty setters repeat their requested value across all 16 positions, as
-  defined by the
-  [ASRock Rack protocol](https://download.asrock.com/Rack/TSD/FAQ/TSDQA-72.pdf).
-- Requires exactly 16 in-range duty bytes on readback. On the validated
-  firmware 1.20, only the first eight values echo a manual duty write and are
-  compared with the target. The final eight currently report 30%; they remain
-  range-checked but are not treated as setter echoes or assigned a physical
-  meaning.
-- Requires six healthy fan tachometers. The six physical headers documented in
-  the [board manual](https://download.asrock.com/Manual/X570D4U-2L2TBCM.pdf)
-  are distinct from the protocol's 16 logical slots.
-- Starts and stops at the manual 100% fail-safe, never leaving a lower duty
-  behind while the daemon is inactive.
-- Enforces the validated 50% hardware floor and ramps disk cooling
-  aggressively. The profile does not expose lower protocol values as safe.
+## ASRock Rack X570D4U-2L2T
 
-Firmware 1.20 on the validated board accepts the documented 16-byte manual
-mode setter but returns completion code `0xcc` for the independent mode getter.
-The daemon therefore reports a successful mode request and independently
-verified first-eight duty readback; it does not claim that this firmware
-exposes mode verification. All six physical fan tachometers are validated
-separately before a lower duty receives control authority.
+The ASRock Rack profile follows the vendor's
+[AST2500 protocol](https://download.asrock.com/Rack/TSD/FAQ/TSDQA-72.pdf).
+The observations below apply to the tested board with BMC firmware 1.20.
 
-A v0.2 configuration without `profile` keeps its original command-template
-behavior and automatic `/sys/block` disk discovery. It is not silently relabeled
-as X10DRC and therefore has no DMI model gate. After verifying the board, add
-`profile = supermicro_x10drc` to opt into the explicit model contract.
+| Item | Observed behavior |
+|---|---|
+| Manual mode write | Command `0x3a 0xd8` with sixteen `0x01` values succeeds |
+| Duty write | Command `0x3a 0xd6` repeats the requested duty in all sixteen bytes |
+| Duty readback | Command `0x3a 0xda` returns exactly sixteen bytes |
+| Readback check | The first eight bytes must match the request. The final eight values report 30 percent on firmware 1.20 and are checked only for the range 0 to 100 |
+| Mode readback | The independent getter returns completion code `0xcc` |
+| Fan RPM | Six physical fan sensors are required |
+| Lowest allowed duty | 50 percent |
+| Command timeout | Exactly 10 seconds |
+| Settle time after a decrease | 10 seconds |
+
+The six physical fan headers in the
+[board manual](https://download.asrock.com/Manual/X570D4U-2L2TBCM.pdf) are not
+the same thing as the sixteen bytes in an IPMI command.
 
 ## Build and test
 
@@ -90,93 +70,70 @@ make check
 ./ipmifand -n -c conf/ipmifand.conf
 ```
 
-`make check` covers curve evaluation, bounded process execution, observed SDR
-fan formats, RPM failure, exact one- and two-sensor CPU contracts, required
-disks, X10 mode/zone readback, ASRock Rack exact-16 vector framing and
-readback, cross-vendor backend isolation, and v0.2 config compatibility.
-It also rejects systemd units with network, device, or service dependencies and
-checks that the daemon is attached directly to `sysinit.target`.
-The `-n` path is one-shot and executes no `ipmitool` or `smartctl` command.
-Built-in local-IPMI configs accept no `source`, `sensor_cmd`, `fan_cmd`, or
-`restore_cmd`. Each profile fixes exact CPU sensor reads to local IPMI and
-disk-temperature reads to SMART. Command templates remain only for X10DRC and
-v0.2 compatibility.
-
-External commands are bounded in v0.3. The X10DRU-i+ sample uses a four-second
-timeout. X10DRC and v0.2 configurations that omit `command_timeout` receive the
-more tolerant 30-second default for BMC network commands.
+`make check` tests all three profiles, v0.2 compatibility, command timeouts,
+sensor and RPM failures, controller readback, configuration rejection, and the
+systemd transaction. It rejects unit dependencies on networking, D-Bus,
+devices, and other services. Dry run validates a configuration without running
+`ipmitool` or `smartctl`.
 
 ## Install
 
 ```sh
 sudo make install
+sudoedit /etc/ipmifand/ipmifand.conf
 sudo systemctl daemon-reload
 sudo systemctl enable --now ipmifand.service
 ```
 
-There is exactly one daemon and one service. The configuration `profile` is the
-only hardware-behavior selector; the unit never names or assumes X10.
+Review the installed configuration before enabling the service. An existing
+configuration is kept and the new sample is written as `ipmifand.conf.new`.
 
-The complete unit is attached directly to `sysinit.target`. It declares no
-`After=`, `Wants=`, or `Requires=` relationship with networking, D-Bus, a
-device unit, or another business service. With `Type=simple`, PID 1 continues
-boot as soon as it forks the service process; it does not wait for BMC
-readiness. For either built-in local-IPMI profile, the daemon itself loads
-`ipmi_si` and `ipmi_devintf`, polls `/dev/ipmi0`, and verifies the local BMC
-before establishing its 100% fail-safe. If local IPMI is not ready, the daemon
-exits and systemd retries it. Later sensor or disk failures leave that fail-safe
-state in place. A lower duty is not committed as controller state until its
-model-specific settle period finishes and both fan RPM and backend readback
-pass again. Command-template profiles retain their existing runtime behavior.
-
-PID 1 still supplies its normal infrastructure relationships to the service
-slice and journal socket. Both are early system units with
-`DefaultDependencies=no`; neither traverses `sysinit.target`, `basic.target`,
-D-Bus, or networking. The executable, configuration, tools, and modules must
-be available from the root filesystem, while `/run`, `/dev`, `/proc`, and
-`/sys` must already exist.
-
-The unit deliberately does not use `dev-ipmi0.device`: older systemd/udev
-installations may not expose the character device as an active systemd device
-unit even when `/dev/ipmi0` exists. It also does not use `PrivateTmp`, whose
-implicit dependency on `systemd-tmpfiles-setup.service` is unnecessary here.
-The process records its active profile in a root-only `/run` marker. Abnormal
-systemd cleanup uses that marker rather than rereading a possibly changed
-configuration, and selects only the vendor backend for the process that
-actually ran that profile.
-
-Version 0.3.0 documented an optional host drop-in at
-`/etc/systemd/system/ipmifand.service.d/early-start.conf`. That file is
-administrator-owned and package upgrades do not remove it. Before enabling
-0.3.1, compare it with the v0.3.0 example, remove it if it is unchanged, run
-`systemctl daemon-reload`, and re-enable `ipmifand.service` so the only enable
-link is under `sysinit.target.wants`.
-
-Files installed:
-
-| Path | Source |
+| Installed path | Content |
 |---|---|
-| `$(PREFIX)/bin/ipmifand` | `ipmifand` |
-| `$(UNITDIR)/ipmifand.service` | the only service unit |
-| `$(SYSCONFDIR)/ipmifand/ipmifand.conf` | sample config |
+| `$(PREFIX)/bin/ipmifand` | Daemon and cleanup helper |
+| `$(UNITDIR)/ipmifand.service` | Service unit used by every profile |
+| `$(SYSCONFDIR)/ipmifand/ipmifand.conf` | Configuration |
 
-An existing config is never overwritten. A new sample is installed as
-`ipmifand.conf.new`.
+The service starts from `sysinit.target` and does not wait for networking,
+D-Bus, `/dev/ipmi0`, or another service. The daemon loads `ipmi_si` and
+`ipmi_devintf`, waits for `/dev/ipmi0`, and checks the BMC itself. If local IPMI
+is not ready, the process exits and systemd retries it.
 
-## Runtime dependencies
+| Unit property | Value |
+|---|---|
+| `DefaultDependencies` | `no` |
+| `Before` | `sysinit.target shutdown.target` |
+| `WantedBy` | `sysinit.target` |
+| `Restart` | `on-failure` |
+| `TimeoutStopSec` | 120 seconds |
+| Network, D-Bus, device, and service dependencies | None |
 
-- `ipmitool`
-- `smartmontools`
-- Linux local IPMI support and `/dev/ipmi0` for both built-in profiles
+systemd still places the process in `system.slice` and connects its journal
+output. These are system infrastructure relationships.
 
-The daemon runs as root because local IPMI and raw disk access require it.
-Neither built-in profile needs a BMC address, username, or password.
+Version 0.3.0 documented an administrator override file at
+`/etc/systemd/system/ipmifand.service.d/early-start.conf`. The package does not
+own that file. If it still matches the old example, remove it, run
+`systemctl daemon-reload`, and enable the service again.
 
-## X10DRU-i+ configuration
+## Runtime requirements
 
-The shipped sample is a conservative dual-socket, four-disk, eight-fan profile.
-Its validated baseline is 34%, and its CPU and disk curves rise to 100% at 65C
-and 48C respectively. Review these required fields before activation:
+| Requirement | Use |
+|---|---|
+| `ipmitool` | BMC sensors and fan commands |
+| `smartmontools` | Disk temperatures |
+| `/dev/ipmi0` and Linux local IPMI support | Local profiles included in the binary |
+| Root | Local IPMI and raw disk access |
+
+The local KCS device handles IPMI commands serially. Stop
+`ipmifand.service` before running another local `ipmitool` command. Competing
+commands can cause a timeout and return fan duty to 100 percent.
+
+## Supermicro X10DRU-i+ configuration
+
+The supplied configuration describes two CPU sensors, four disks, and eight
+fans. Its lowest duty is 34 percent. The CPU curve reaches 100 percent at 65 C
+and the disk curve reaches 100 percent at 48 C.
 
 ```ini
 [global]
@@ -196,20 +153,18 @@ expected_disks = 4
 devices = /dev/sda /dev/sdb /dev/sdc /dev/sdd
 ```
 
-Every listed disk must return a plausible SMART temperature. Every expected fan
-must appear as healthy and report at least `fan_min_rpm`. Missing devices do not
-silently disappear from control authority. Disk temperatures use `smartctl`
-because ATA/NVMe SMART data is not exposed through `/dev/ipmi0`.
+Disk temperatures come from `smartctl` because they are not available through
+`/dev/ipmi0`.
 
-## X570D4U-2L2T configuration
+## ASRock Rack X570D4U-2L2T configuration
 
-The separate example at `conf/asrockrack_x570d4u-2l2t.conf` is a
-single-socket, five-disk, six-fan profile. Review device membership and curves
-before activation:
+The separate example at `conf/asrockrack_x570d4u-2l2t.conf` describes one CPU
+sensor, five disks, and six fans.
 
 ```ini
 [global]
 profile               = asrockrack_x570d4u-2l2t
+command_timeout       = 10
 pwm_floor             = 50
 expected_fans          = 6
 fan_min_rpm            = 500
@@ -223,13 +178,10 @@ expected_disks = 5
 devices = /dev/sda /dev/sdb /dev/sdc /dev/sdd /dev/nvme0n1
 ```
 
-The one CPU reading is the exact BMC label `CPU Temp`; the profile does not
-fall back to an OS sensor. It also requires six healthy RPM readings for this
-validated hardware contract. Setters repeat one value across all 16 payload
-bytes. Duty readback must contain exactly 16 in-range values, while only the
-first eight firmware values are verified against the requested duty.
+The CPU reading must have the BMC label `CPU Temp`. The profile does not use an
+operating system CPU sensor.
 
-## CLI
+## Command line
 
 ```text
 -h, --help          show help
@@ -239,56 +191,40 @@ first eight firmware values are verified against the requested duty.
 -V, --version       print version and exit
     --check-config  validate configuration without hardware access
     --check-platform  verify profile against DMI without fan writes
-    --service-cleanup RESULT  profile-aware systemd cleanup helper
+    --service-cleanup RESULT  run profile cleanup for systemd
 ```
 
-`--service-cleanup` is an internal systemd helper. On a failed service result it
-uses the active-process marker: command-template profiles send no built-in raw
-commands, `supermicro_x10dru-i+` establishes Full mode with both zones at 100%,
-and `asrockrack_x570d4u-2l2t` repeats 100% across all 16 positions of the duty
-setter payload. Only the first eight ASRock firmware readback values are
-authoritative. A successful result is already handled by the main process.
+`--service-cleanup` reads the active profile marker after an abnormal service
+exit. It runs only that profile's 100 percent action. The helper does not add
+raw IPMI commands to command template profiles.
 
 ## Debian package
 
-Tagged releases attach an amd64 `.deb` built in Ubuntu 20.04 for compatibility
-with that system and newer Debian-family distributions. A fresh installation
-adds the daemon, the single early-boot unit, and the conffile without enabling
-or starting the service. Review `/etc/ipmifand/ipmifand.conf` before activation.
-Later package upgrades preserve an administrator's existing enablement and may
-restart an already-running daemon through the normal Debian lifecycle. No
-package action reboots the host.
+Tagged releases contain an amd64 Debian package built on Ubuntu 20.04. A new
+installation does not enable or start the service. An upgrade keeps the current
+enablement and may restart a running service. Package installation does not
+reboot the host.
 
-The Makefile remains `DESTDIR`, `PREFIX`, `SYSCONFDIR`, and `UNITDIR` aware for
-other packagers. A package can stage files without maintainer-side systemd
-calls, for example:
+Version 0.4.1 requires `command_timeout = 10` for the ASRock Rack profile.
+Change the value from 4 to 10 before upgrading from 0.4.0. The service gives
+the main process 120 seconds to stop. `ExecStopPost` receives a separate 120
+second limit when cleanup is needed.
+
+Packagers can stage files without systemd calls.
 
 ```sh
 make DESTDIR="$pkgdir" PREFIX=/usr SYSCONFDIR=/etc \
      UNITDIR=/lib/systemd/system install
 ```
 
-Do not run `systemctl` from the package build.
-
-## Hardware compatibility
-
-The profile names match the DMI baseboard model reported by
-`dmidecode -s baseboard-product-name`. `supermicro_x10dru-i+` uses only
-`/dev/ipmi0` for BMC sensor reads and raw frames, with strict 0 through 100
-percentages. `asrockrack_x570d4u-2l2t` uses a separate ASRock Rack OEM backend
-with complete 16-byte vectors; the implementation does not generalize this
-contract to other AST2500 boards. `supermicro_x10drc` retains the v0.2
-command-template and 0 through 255 contract. The daemon rejects a profile
-whose exact vendor and model do not match the running machine.
-
-## Third-party libraries
+## Included libraries
 
 | Path | Library | License |
 |---|---|---|
 | `third_party/inih/` | benhoyt/inih | BSD-3-Clause |
 | `third_party/argparse/` | cofyc/argparse | MIT |
 
-Vendored files retain their upstream license texts and headers.
+Vendored files keep their upstream license text and headers.
 
 ## License
 

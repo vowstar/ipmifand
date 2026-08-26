@@ -1,3 +1,12 @@
+ipmifand (0.4.1) unstable; urgency=high
+
+  * Raise the X570D4U command timeout above measured local KCS latency.
+  * Bind runtime and failure cleanup to profile-owned command timeouts.
+  * Expand the service stop window to cover bounded fail-safe cleanup.
+  * Rewrite the README around measured behavior and operating steps.
+
+ -- Huang Rui <vowstar@gmail.com>  Wed, 26 Aug 2026 15:11:02 +0800
+
 ipmifand (0.4.0) unstable; urgency=medium
 
   * Add an exact ASRock Rack X570D4U-2L2T hardware profile.

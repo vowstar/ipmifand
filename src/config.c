@@ -506,6 +506,19 @@ int config_load(config_t *cfg, const char *path)
         ok = 0;
     }
     if (uses_local_ipmi_backend(cfg) &&
+        cfg->command_timeout < profile->minimum_command_timeout) {
+        log_err("%s requires command_timeout >= %d", profile->name,
+                profile->minimum_command_timeout);
+        ok = 0;
+    }
+    if (uses_local_ipmi_backend(cfg) &&
+        profile->maximum_command_timeout > 0 &&
+        cfg->command_timeout > profile->maximum_command_timeout) {
+        log_err("%s requires command_timeout <= %d", profile->name,
+                profile->maximum_command_timeout);
+        ok = 0;
+    }
+    if (uses_local_ipmi_backend(cfg) &&
         cfg->pwm_floor < profile->minimum_safe_duty) {
         log_err("%s requires pwm_floor >= %d", profile->name,
                 profile->minimum_safe_duty);
