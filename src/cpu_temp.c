@@ -15,6 +15,7 @@
 #include "log.h"
 
 #define CPU_OUTPUT_SIZE 16384
+#define CPU_SENSOR_MAX 8
 
 static int parse_temperature_line(const char *s, int *out)
 {
@@ -75,63 +76,79 @@ static int parse_ipmi_reading(const char *line, const char *sensor, int *out)
     return parse_temperature_line(separator + 1, out);
 }
 
-int cpu_temp_parse_local_ipmi(char *output, int *found)
+int cpu_temp_parse_local_ipmi(char *output, const char *const sensors[],
+                              size_t sensor_count, int *found)
 {
     if (found) {
         *found = 0;
     }
-    if (!output) {
+    if (!output || !sensors || sensor_count == 0 ||
+        sensor_count > CPU_SENSOR_MAX) {
         return -1;
     }
-    int cpu1 = -1;
-    int cpu2 = -1;
+    int seen[CPU_SENSOR_MAX] = {0};
+    int maximum = -1;
     int count = 0;
     char *saveptr = NULL;
     for (char *line = strtok_r(output, "\n", &saveptr); line;
          line = strtok_r(NULL, "\n", &saveptr)) {
         int value = -1;
-        if (parse_ipmi_reading(line, "CPU1 Temp", &value) == 0) {
-            if (cpu1 >= 0) {
-                return -1;
+        size_t matched = sensor_count;
+        for (size_t i = 0; i < sensor_count; i++) {
+            if (sensors[i] &&
+                parse_ipmi_reading(line, sensors[i], &value) == 0) {
+                matched = i;
+                break;
             }
-            cpu1 = value;
-            count++;
-            continue;
         }
-        if (parse_ipmi_reading(line, "CPU2 Temp", &value) == 0) {
-            if (cpu2 >= 0) {
-                return -1;
-            }
-            cpu2 = value;
-            count++;
-            continue;
+        if (matched == sensor_count || seen[matched]) {
+            return -1;
         }
-        return -1;
+        seen[matched] = 1;
+        count++;
+        if (value > maximum) {
+            maximum = value;
+        }
+    }
+    for (size_t i = 0; i < sensor_count; i++) {
+        if (!sensors[i] || !seen[i]) {
+            return -1;
+        }
     }
     if (found) {
         *found = count;
     }
-    if (count != 2 || cpu1 < 0 || cpu2 < 0) {
+    if ((size_t)count != sensor_count || maximum < 0) {
         return -1;
     }
-    return cpu1 > cpu2 ? cpu1 : cpu2;
+    return maximum;
 }
 
-int cpu_temp_local_ipmi(int timeout_sec, int *found)
+int cpu_temp_local_ipmi(const char *const sensors[], size_t sensor_count,
+                        int timeout_sec, int *found)
 {
     if (found) {
         *found = 0;
     }
+    if (!sensors || sensor_count == 0 || sensor_count > CPU_SENSOR_MAX) {
+        return -1;
+    }
     char output[CPU_OUTPUT_SIZE];
-    char *const args[] = {
-        "sensor", "reading", "CPU1 Temp", "CPU2 Temp", NULL,
-    };
+    char *args[CPU_SENSOR_MAX + 3] = {"sensor", "reading"};
+    for (size_t i = 0; i < sensor_count; i++) {
+        if (!sensors[i] || !*sensors[i]) {
+            return -1;
+        }
+        args[i + 2] = (char *)sensors[i];
+    }
+    args[sensor_count + 2] = NULL;
     if (ipmi_local_capture(args, output, sizeof(output), timeout_sec, 0) != 0) {
         return -1;
     }
-    int value = cpu_temp_parse_local_ipmi(output, found);
+    int value = cpu_temp_parse_local_ipmi(output, sensors, sensor_count, found);
     if (value < 0) {
-        log_warn("local IPMI CPU sample must contain CPU1 Temp and CPU2 Temp");
+        log_warn("local IPMI CPU sample did not match the profile's exact "
+                 "sensor contract");
     }
     return value;
 }

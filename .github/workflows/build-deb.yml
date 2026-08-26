@@ -45,13 +45,16 @@ jobs:
         run: |
           dpkg-deb -I ../ipmifand_*_*.deb
           contents=$(dpkg-deb -c ../ipmifand_*_*.deb)
-          printf '%s\n' "$contents" | grep -E \
-            'usr/sbin/ipmifand|etc/ipmifand|systemd/system/ipmifand'
           services=$(printf '%s\n' "$contents" | awk \
             '$6 ~ /lib\/systemd\/system\/.*[.]service$/ { print $6 }')
           test "$services" = './lib/systemd/system/ipmifand.service'
           package_root=$(mktemp -d)
           dpkg-deb -x ../ipmifand_*_*.deb "$package_root"
+          test -x "$package_root/usr/sbin/ipmifand"
+          test -f "$package_root/etc/ipmifand/ipmifand.conf"
+          test -f "$package_root/lib/systemd/system/ipmifand.service"
+          test -f \
+            "$package_root/usr/share/doc/ipmifand/examples/asrockrack_x570d4u-2l2t.conf"
           ./tests/test_systemd_unit.sh \
             "$package_root/lib/systemd/system/ipmifand.service"
           ./tests/test_systemd_transaction.sh \
@@ -91,3 +94,4 @@ jobs:
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
           files: dist/*_*.deb
+          generate_release_notes: true

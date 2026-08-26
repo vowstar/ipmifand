@@ -23,7 +23,7 @@
 #include "runtime_profile.h"
 
 #ifndef IPMIFAND_VERSION
-#define IPMIFAND_VERSION "0.3.1"
+#define IPMIFAND_VERSION "0.4.0"
 #endif
 
 #ifndef IPMIFAND_DEFAULT_CONF
@@ -77,6 +77,12 @@ static void sleep_interruptible(int seconds)
 static int maximum(int a, int b)
 {
     return a > b ? a : b;
+}
+
+static profile_backend_t config_backend(const config_t *cfg)
+{
+    const profile_descriptor_t *profile = profile_descriptor(cfg->profile);
+    return profile ? profile->backend : PROFILE_BACKEND_COMMAND_TEMPLATE;
 }
 
 static int verify_hardware_profile(control_profile_t profile,
@@ -152,8 +158,14 @@ static int disk_requested_pwm(const config_t *cfg, int disk_temp)
 
 static int read_cpu(const config_t *cfg, int *temperature)
 {
+    const profile_descriptor_t *profile = profile_descriptor(cfg->profile);
+    if (!profile || profile->cpu_sensor_count == 0) {
+        return -1;
+    }
     int found = 0;
-    int value = cpu_temp_local_ipmi(cfg->command_timeout, &found);
+    int value = cpu_temp_local_ipmi(profile->cpu_sensors,
+                                    profile->cpu_sensor_count,
+                                    cfg->command_timeout, &found);
     if (value < 0) {
         return -1;
     }
@@ -178,8 +190,8 @@ static int read_disks(const config_t *cfg, int *temperature)
 }
 
 /*
- * A lowering-authority sample: CPU1+CPU2, every configured disk, all fan RPM
- * readings, and both current zone readbacks must all succeed in this round.
+ * A lowering-authority sample: every profile CPU sensor, configured disk,
+ * fan RPM reading, and backend duty readback must succeed in this round.
  */
 static int full_health_sample(const config_t *cfg, int current_pwm,
                               runtime_state_t *state, int dry_run)
@@ -193,7 +205,8 @@ static int full_health_sample(const config_t *cfg, int current_pwm,
     if (urgent > current_pwm) {
         log_info("CPU rise during health sample: immediate %d%% -> %d%%",
                  current_pwm, urgent);
-        if (fan_apply_pwm(urgent, cfg->command_timeout, dry_run) != 0) {
+        if (fan_apply_pwm(config_backend(cfg), urgent,
+                          cfg->command_timeout, dry_run) != 0) {
             return -1;
         }
         state->cpu_temp = cpu;
@@ -209,7 +222,8 @@ static int full_health_sample(const config_t *cfg, int current_pwm,
     if (urgent > current_pwm) {
         log_info("disk rise during health sample: immediate %d%% -> %d%%",
                  current_pwm, urgent);
-        if (fan_apply_pwm(urgent, cfg->command_timeout, dry_run) != 0) {
+        if (fan_apply_pwm(config_backend(cfg), urgent,
+                          cfg->command_timeout, dry_run) != 0) {
             return -1;
         }
         state->disk_temp = disk;
@@ -222,10 +236,8 @@ static int full_health_sample(const config_t *cfg, int current_pwm,
                       cfg->command_timeout, dry_run) != 0) {
         return -1;
     }
-    if (fan_verify_full_mode(cfg->command_timeout, dry_run) != 0) {
-        return -1;
-    }
-    if (fan_verify_pwm(current_pwm, cfg->command_timeout, dry_run) != 0) {
+    if (fan_verify_state(config_backend(cfg), current_pwm,
+                         cfg->command_timeout, dry_run) != 0) {
         return -1;
     }
     state->cpu_temp = cpu;
@@ -236,7 +248,8 @@ static int full_health_sample(const config_t *cfg, int current_pwm,
 static int establish_failsafe(const config_t *cfg, runtime_state_t *state,
                               int dry_run)
 {
-    if (fan_force_full(cfg->command_timeout, dry_run) != 0) {
+    if (fan_force_full(config_backend(cfg), cfg->command_timeout,
+                       dry_run) != 0) {
         return -1;
     }
     state->applied_pwm = 100;
@@ -245,7 +258,10 @@ static int establish_failsafe(const config_t *cfg, runtime_state_t *state,
     return 0;
 }
 
-/* Return 0 applied, 1 recovered to Full after an apply error, -1 fatal. */
+/*
+ * Return 0 only after a decrease has settled with healthy RPM and readback,
+ * 1 after recovering to the profile fail-safe, or -1 on fatal failure.
+ */
 static int apply_target(const config_t *cfg, runtime_state_t *state,
                         int target, int dry_run)
 {
@@ -254,13 +270,60 @@ static int apply_target(const config_t *cfg, runtime_state_t *state,
                 target, cfg->pwm_floor);
         return -1;
     }
-    if (fan_apply_pwm(target, cfg->command_timeout, dry_run) == 0) {
+    int previous = state->applied_pwm;
+    if (previous >= 0 && target < previous && g_should_exit) {
+        goto decrease_rejected;
+    }
+    if (fan_apply_pwm(config_backend(cfg), target, cfg->command_timeout,
+                      dry_run) == 0) {
+        if (previous >= 0 && target < previous) {
+            const profile_descriptor_t *profile =
+                profile_descriptor(cfg->profile);
+            if (!profile || profile->decrease_settle_seconds <= 0) {
+                log_err("profile has no safe post-decrease settle contract");
+                if (establish_failsafe(cfg, state, dry_run) != 0) {
+                    return -1;
+                }
+                return 1;
+            }
+            log_info("decrease written; waiting %ds before RPM and state "
+                     "authorization", profile->decrease_settle_seconds);
+            sleep_interruptible(profile->decrease_settle_seconds);
+            if (g_should_exit) {
+                goto decrease_rejected;
+            }
+            if (fan_check_rpm(cfg->expected_fans, cfg->fan_min_rpm,
+                              cfg->command_timeout, dry_run) != 0) {
+                goto decrease_rejected;
+            }
+            if (g_should_exit) {
+                goto decrease_rejected;
+            }
+            if (fan_verify_state(profile->backend, target,
+                                 cfg->command_timeout, dry_run) != 0) {
+                goto decrease_rejected;
+            }
+            if (g_should_exit) {
+                goto decrease_rejected;
+            }
+            log_info("decrease authorized: RPM and backend state healthy at "
+                     "%d%%", target);
+        }
         state->applied_pwm = target;
         state->down_candidate = -1;
         state->down_since = 0;
         return 0;
     }
-    log_err("fan write/readback failed; forcing both zones to 100%%");
+    log_err("fan write/readback failed; forcing the profile fail-safe to "
+            "100%% duty");
+    if (establish_failsafe(cfg, state, dry_run) != 0) {
+        return -1;
+    }
+    return 1;
+
+decrease_rejected:
+    log_warn("decrease was not authorized after settling; re-establishing "
+             "the profile fail-safe");
     if (establish_failsafe(cfg, state, dry_run) != 0) {
         return -1;
     }
@@ -268,9 +331,11 @@ static int apply_target(const config_t *cfg, runtime_state_t *state,
 }
 
 /*
- * Keep 100% until N consecutive complete samples.  This is used both at boot
- * and after any sensor/RPM/readback fault.  A timeout leaves Full mode active
- * and returns failure so systemd can restart the daemon.
+ * Keep 100% until N consecutive complete samples, then authorize any decrease
+ * only after its model-specific settle time and a fresh RPM/readback check.
+ * This is used both at boot and after any sensor/RPM/readback fault. A timeout
+ * leaves the profile's fail-safe active and returns failure so systemd can
+ * restart the daemon.
  */
 static int qualify_and_leave_failsafe(const config_t *cfg,
                                       runtime_state_t *state, int dry_run)
@@ -387,13 +452,13 @@ static int template_loop(const config_t *cfg)
 static int apply_profile_failsafe(const config_t *cfg, int dry_run)
 {
     const profile_descriptor_t *profile = profile_descriptor(cfg->profile);
-    if (!profile || profile->backend != PROFILE_BACKEND_X10DRU_I_PLUS) {
+    if (!profile || profile->backend == PROFILE_BACKEND_COMMAND_TEMPLATE) {
         log_info("command-template backend has no built-in raw-IPMI "
                  "fail-safe action");
         return 0;
     }
     fan_prepare_local_ipmi(cfg->command_timeout, dry_run);
-    return fan_force_full(cfg->command_timeout, dry_run);
+    return fan_force_full(profile->backend, cfg->command_timeout, dry_run);
 }
 
 static int service_cleanup(const char *service_result, int dry_run)
@@ -414,16 +479,16 @@ static int service_cleanup(const char *service_result, int dry_run)
     }
     int rc = 0;
     const profile_descriptor_t *profile = profile_descriptor(active_profile);
-    if (!profile || profile->backend != PROFILE_BACKEND_X10DRU_I_PLUS) {
-        log_info("command-template cleanup sends no X10DRU-i+ raw commands");
+    if (!profile || profile->backend == PROFILE_BACKEND_COMMAND_TEMPLATE) {
+        log_info("command-template cleanup sends no built-in raw commands");
     } else {
-        log_warn("systemd service result is %s; applying X10 Full 100%% "
-                 "fail-safe", service_result);
+        log_warn("systemd service result is %s; applying %s 100%% fail-safe",
+                 service_result, profile->name);
         if (verify_hardware_profile(active_profile, 1) != 0) {
             rc = -1;
         } else {
             fan_prepare_local_ipmi(4, dry_run);
-            rc = fan_force_full(4, dry_run);
+            rc = fan_force_full(profile->backend, 4, dry_run);
         }
     }
     if (!dry_run && rc == 0 &&
@@ -457,12 +522,13 @@ static int dry_run_once(const config_t *cfg)
         }
         return 0;
     }
-    if (fan_force_full(cfg->command_timeout, 1) != 0) {
+    if (fan_force_full(config_backend(cfg), cfg->command_timeout, 1) != 0) {
         return -1;
     }
     int floor = requested_pwm(cfg, cfg->cpu.curve.points[0].temp,
                               cfg->disk.curve.points[0].temp, 0);
-    if (fan_apply_pwm(floor, cfg->command_timeout, 1) != 0) {
+    if (fan_apply_pwm(config_backend(cfg), floor, cfg->command_timeout, 1) !=
+        0) {
         return -1;
     }
     return apply_profile_failsafe(cfg, 1);
@@ -546,12 +612,10 @@ static int control_loop(const config_t *cfg, runtime_state_t *state,
             if (fan_check_rpm(cfg->expected_fans, cfg->fan_min_rpm,
                               cfg->command_timeout, dry_run) != 0) {
                 failure = "fan RPM validation failed";
-            } else if (fan_verify_full_mode(cfg->command_timeout,
-                                            dry_run) != 0) {
-                failure = "BMC fan mode validation failed";
-            } else if (fan_verify_pwm(state->applied_pwm,
-                                      cfg->command_timeout, dry_run) != 0) {
-                failure = "fan duty readback failed";
+            } else if (fan_verify_state(config_backend(cfg),
+                                        state->applied_pwm,
+                                        cfg->command_timeout, dry_run) != 0) {
+                failure = "fan backend state validation failed";
             }
             next_rpm = now + cfg->rpm_interval;
         }
@@ -734,8 +798,9 @@ int main(int argc, const char **argv)
     if (profile && profile->backend == PROFILE_BACKEND_COMMAND_TEMPLATE) {
         int rc = template_loop(&cfg);
         if (rc == 0 && runtime_profile_clear(IPMIFAND_RUNTIME_DIR) != 0) {
-            log_warn("could not clear active profile marker: %s",
-                     strerror(errno));
+            log_err("could not clear active profile marker: %s",
+                    strerror(errno));
+            rc = -1;
         }
         config_free(&cfg);
         return rc == 0 ? 0 : 1;
@@ -765,11 +830,11 @@ int main(int argc, const char **argv)
         goto shutdown;
     }
     result = control_loop(&cfg, &state, dry_run);
-    graceful = g_should_exit && result == 0;
+    graceful = g_should_exit;
 
 shutdown:
     if (graceful) {
-        log_info("graceful shutdown: applying Full 100%% X10 fail-safe");
+        log_info("graceful shutdown: applying the profile's 100%% fail-safe");
         result = apply_profile_failsafe(&cfg, dry_run) == 0 ? 0 : 1;
     } else if (!graceful) {
         log_err("abnormal exit: retaining/attempting Full 100%% fail-safe");
@@ -777,7 +842,8 @@ shutdown:
         result = 1;
     }
     if (result == 0 && runtime_profile_clear(IPMIFAND_RUNTIME_DIR) != 0) {
-        log_warn("could not clear active profile marker: %s", strerror(errno));
+        log_err("could not clear active profile marker: %s", strerror(errno));
+        result = 1;
     }
     config_free(&cfg);
     return result;

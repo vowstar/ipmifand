@@ -91,6 +91,10 @@ static int test_rpm(void)
 
 static int test_sensors(void)
 {
+    static const char *const x10_sensors[] = {
+        "CPU1 Temp", "CPU2 Temp",
+    };
+    static const char *const asrock_sensors[] = {"CPU Temp"};
     int found = 0;
     if (cpu_temp_max("printf '44\\n45\\n'", 2, 2, &found) != 45 ||
         found != 2) {
@@ -106,12 +110,29 @@ static int test_sensors(void)
     char local_ipmi[] =
         "CPU1 Temp        | 43\n"
         "CPU2 Temp        | 45\n";
-    if (cpu_temp_parse_local_ipmi(local_ipmi, &found) != 45 || found != 2 ||
-        cpu_temp_local_ipmi(2, &found) != 45 || found != 2) {
+    if (cpu_temp_parse_local_ipmi(local_ipmi, x10_sensors, 2, &found) != 45 ||
+        found != 2 ||
+        cpu_temp_local_ipmi(x10_sensors, 2, 2, &found) != 45 || found != 2) {
         return -1;
     }
     char incomplete_ipmi[] = "CPU1 Temp        | 43\n";
-    if (cpu_temp_parse_local_ipmi(incomplete_ipmi, &found) >= 0) {
+    if (cpu_temp_parse_local_ipmi(incomplete_ipmi, x10_sensors, 2,
+                                  &found) >= 0) {
+        return -1;
+    }
+    char asrock_ipmi[] = "CPU Temp         | 58\n";
+    if (cpu_temp_parse_local_ipmi(asrock_ipmi, asrock_sensors, 1, &found) !=
+            58 ||
+        found != 1 ||
+        cpu_temp_local_ipmi(asrock_sensors, 1, 2, &found) != 58 ||
+        found != 1) {
+        return -1;
+    }
+    char duplicate_asrock[] =
+        "CPU Temp         | 58\n"
+        "CPU Temp         | 59\n";
+    if (cpu_temp_parse_local_ipmi(duplicate_asrock, asrock_sensors, 1,
+                                  &found) >= 0) {
         return -1;
     }
     int temperature = disk_temp_max(
@@ -121,14 +142,71 @@ static int test_sensors(void)
 
 static int test_fake_ipmi(void)
 {
-    if (setenv("FAKE_MODE", "01", 1) != 0 ||
+    if (setenv("FAKE_BACKEND", "x10", 1) != 0 ||
+        setenv("FAKE_MODE", "01", 1) != 0 ||
         setenv("FAKE_DUTY", "64", 1) != 0 ||
-        fan_force_full(2, 0) != 0) {
+        fan_force_full(PROFILE_BACKEND_X10DRU_I_PLUS, 2, 0) != 0) {
         return -1;
     }
     if (setenv("FAKE_DUTY", "22", 1) != 0 ||
-        fan_apply_pwm(34, 2, 0) != 0 ||
+        fan_apply_pwm(PROFILE_BACKEND_X10DRU_I_PLUS, 34, 2, 0) != 0 ||
         fan_check_rpm(8, 500, 2, 0) != 0) {
+        return -1;
+    }
+    if (setenv("FAKE_BACKEND", "asrock", 1) != 0 ||
+        setenv("FAKE_ASROCK_DUTY", "64", 1) != 0 ||
+        fan_force_full(PROFILE_BACKEND_X570D4U_2L2T, 2, 0) != 0 ||
+        setenv("FAKE_ASROCK_DUTY", "32", 1) != 0 ||
+        fan_apply_pwm(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) != 0 ||
+        setenv("FAKE_FANS", "6", 1) != 0 ||
+        fan_check_rpm(6, 500, 2, 0) != 0) {
+        return -1;
+    }
+    if (setenv("FAKE_ASROCK_READBACK",
+               "32 32 32 32 32 32 32 32 00 01 1e 32 50 64 0a 63", 1) != 0 ||
+        fan_verify_state(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) != 0) {
+        return -1;
+    }
+    if (setenv("FAKE_ASROCK_READBACK",
+               "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32", 1) != 0 ||
+        fan_verify_state(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) == 0) {
+        return -1;
+    }
+    if (setenv("FAKE_ASROCK_READBACK",
+               "31 32 32 32 32 32 32 32 1e 1e 1e 1e 1e 1e 1e 1e", 1) != 0 ||
+        fan_verify_state(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) == 0) {
+        return -1;
+    }
+    if (setenv("FAKE_ASROCK_READBACK",
+               "65 32 32 32 32 32 32 32 1e 1e 1e 1e 1e 1e 1e 1e", 1) != 0 ||
+        fan_verify_state(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) == 0) {
+        return -1;
+    }
+    if (setenv("FAKE_ASROCK_READBACK",
+               "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32", 1) !=
+            0 ||
+        fan_verify_state(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) == 0) {
+        return -1;
+    }
+    if (setenv("FAKE_ASROCK_READBACK",
+               "32 32 32 32 32 32 32 32 1e 1e 1e 1e 1e 1e 1e 65", 1) != 0 ||
+        fan_verify_state(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) == 0) {
+        return -1;
+    }
+    if (unsetenv("FAKE_ASROCK_READBACK") != 0 ||
+        setenv("FAKE_ASROCK_FAIL_D8", "1", 1) != 0 ||
+        fan_apply_pwm(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) == 0 ||
+        unsetenv("FAKE_ASROCK_FAIL_D8") != 0 ||
+        setenv("FAKE_ASROCK_FAIL_D6", "1", 1) != 0 ||
+        fan_apply_pwm(PROFILE_BACKEND_X570D4U_2L2T, 50, 2, 0) == 0 ||
+        unsetenv("FAKE_ASROCK_FAIL_D6") != 0) {
+        return -1;
+    }
+    if (unsetenv("FAKE_ASROCK_READBACK") != 0 ||
+        unsetenv("FAKE_ASROCK_DUTY") != 0 || unsetenv("FAKE_FANS") != 0) {
+        return -1;
+    }
+    if (unsetenv("FAKE_BACKEND") != 0) {
         return -1;
     }
     return 0;
@@ -146,6 +224,10 @@ static int test_runtime_profile(void)
                                PROFILE_SUPERMICRO_X10DRU_I_PLUS) == 0 &&
         runtime_profile_read(directory, &profile) == 0 &&
         profile == PROFILE_SUPERMICRO_X10DRU_I_PLUS &&
+        runtime_profile_record(directory,
+                               PROFILE_ASROCKRACK_X570D4U_2L2T) == 0 &&
+        runtime_profile_read(directory, &profile) == 0 &&
+        profile == PROFILE_ASROCKRACK_X570D4U_2L2T &&
         runtime_profile_record(directory, PROFILE_SUPERMICRO_X10DRC) == 0 &&
         runtime_profile_read(directory, &profile) == 0 &&
         profile == PROFILE_SUPERMICRO_X10DRC &&
@@ -168,17 +250,35 @@ static int test_profiles(void)
         profile_descriptor(PROFILE_SUPERMICRO_X10DRC);
     const profile_descriptor_t *x10dru =
         profile_descriptor(PROFILE_SUPERMICRO_X10DRU_I_PLUS);
+    const profile_descriptor_t *x570 =
+        profile_descriptor(PROFILE_ASROCKRACK_X570D4U_2L2T);
     return profile_parse_config("supermicro_x10drc", &profile) == 0 &&
                    profile == PROFILE_SUPERMICRO_X10DRC &&
                    profile_parse_config("supermicro_x10dru-i+", &profile) ==
                        0 &&
                    profile == PROFILE_SUPERMICRO_X10DRU_I_PLUS &&
+                   profile_parse_config("asrockrack_x570d4u-2l2t", &profile) ==
+                       0 &&
+                   profile == PROFILE_ASROCKRACK_X570D4U_2L2T &&
                    profile_parse_config("unknown_profile", &profile) != 0 &&
                    profile_parse_config("supermicro_x10_unknown", &profile) !=
                        0 &&
                    profile_parse_config("v0.2_compat", &profile) != 0 &&
-                   x10drc && x10drc->duty_max == 255 && x10dru &&
-                   x10dru->duty_max == 100 &&
+                   x10drc && x10drc->duty_max == 255 &&
+                   x10drc->backend == PROFILE_BACKEND_COMMAND_TEMPLATE &&
+                   x10dru && x10dru->duty_max == 100 &&
+                   x10dru->backend == PROFILE_BACKEND_X10DRU_I_PLUS &&
+                   x10dru->decrease_settle_seconds == 5 &&
+                   x10dru->cpu_sensor_count == 2 &&
+                   !strcmp(x10dru->cpu_sensors[0], "CPU1 Temp") &&
+                   !strcmp(x10dru->cpu_sensors[1], "CPU2 Temp") &&
+                   x570 && x570->duty_max == 100 &&
+                   x570->backend == PROFILE_BACKEND_X570D4U_2L2T &&
+                   x570->minimum_safe_duty == 50 &&
+                   x570->decrease_settle_seconds == 10 &&
+                   x570->required_fan_readings == 6 &&
+                   x570->cpu_sensor_count == 1 &&
+                   !strcmp(x570->cpu_sensors[0], "CPU Temp") &&
                    hardware_identity_matches(PROFILE_SUPERMICRO_X10DRC,
                                              "Supermicro", "X10DRC") &&
                    hardware_identity_matches(
@@ -186,7 +286,16 @@ static int test_profiles(void)
                        "X10DRU-i+") &&
                    !hardware_identity_matches(
                        PROFILE_SUPERMICRO_X10DRU_I_PLUS, "Supermicro",
-                       "X10DRC")
+                       "X10DRC") &&
+                   hardware_identity_matches(
+                       PROFILE_ASROCKRACK_X570D4U_2L2T, "ASRockRack",
+                       "X570D4U-2L2T") &&
+                   !hardware_identity_matches(
+                       PROFILE_ASROCKRACK_X570D4U_2L2T, "Supermicro",
+                       "X570D4U-2L2T") &&
+                   !hardware_identity_matches(PROFILE_SUPERMICRO_X10DRC,
+                                              "ASRockRack",
+                                              "X570D4U-2L2T")
                ? 0
                : -1;
 }
@@ -219,7 +328,8 @@ int main(void)
         test_sensors() != 0 || test_fake_ipmi() != 0 ||
         test_runtime_profile() != 0 || test_profiles() != 0 ||
         test_dmi_read() != 0 ||
-        fan_apply_pwm(101, 1, 0) == 0) {
+        fan_apply_pwm(PROFILE_BACKEND_X10DRU_I_PLUS, 101, 1, 0) == 0 ||
+        fan_apply_pwm(PROFILE_BACKEND_COMMAND_TEMPLATE, 50, 1, 0) == 0) {
         fputs("test_core: FAIL\n", stderr);
         return 1;
     }

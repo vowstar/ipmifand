@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
-VERSION    ?= 0.3.1
+VERSION    ?= 0.4.0
 
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
@@ -76,6 +76,7 @@ check: all $(TEST_BIN)
 	chmod 755 tests/fake-bin/ipmitool tests/fake-bin/smartctl
 	PATH="$(CURDIR)/tests/fake-bin:$$PATH" ./$(TEST_BIN)
 	./$(BIN) --check-config -c conf/ipmifand.conf
+	./$(BIN) --check-config -c conf/asrockrack_x570d4u-2l2t.conf
 	./$(BIN) --check-config -c tests/v0.2-no-profile.conf
 	./$(BIN) --check-config -c tests/supermicro-x10drc.conf
 	! ./$(BIN) --check-config -c tests/reject-x10dru-command.conf
@@ -88,7 +89,11 @@ check: all $(TEST_BIN)
 	! ./$(BIN) --check-config -c tests/reject-x10dru-source.conf
 	! ./$(BIN) --check-config -c tests/reject-x10dru-no-full.conf
 	! ./$(BIN) --check-config -c tests/reject-x10dru-unreachable-curve.conf
+	! ./$(BIN) --check-config -c tests/reject-asrock-duty-floor.conf
+	! ./$(BIN) --check-config -c tests/reject-asrock-fan-count.conf
+	! ./$(BIN) --check-config -c tests/reject-asrock-sensor-count.conf
 	./$(BIN) -n -c conf/ipmifand.conf
+	./$(BIN) -n -c conf/asrockrack_x570d4u-2l2t.conf
 	./$(BIN) -n -c tests/v0.2-no-profile.conf
 	./$(BIN) -n -c tests/supermicro-x10drc.conf
 	@output="$$(./$(BIN) -n --service-cleanup success 2>&1)"; \

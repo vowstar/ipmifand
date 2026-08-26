@@ -1,3 +1,11 @@
+ipmifand (0.4.0) unstable; urgency=medium
+
+  * Add an exact ASRock Rack X570D4U-2L2T hardware profile.
+  * Dispatch local fan control through isolated, vendor-specific backends.
+  * Gate lower duty on strict readback and settled fan RPM validation.
+
+ -- Huang Rui <vowstar@gmail.com>  Wed, 26 Aug 2026 14:06:59 +0800
+
 ipmifand (0.3.1) unstable; urgency=high
 
   * Remove the network ordering that could form an early-boot cycle.

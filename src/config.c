@@ -41,10 +41,10 @@ static int replace_str(char **slot, const char *s)
     return 0;
 }
 
-static int uses_x10dru_backend(const config_t *cfg)
+static int uses_local_ipmi_backend(const config_t *cfg)
 {
     const profile_descriptor_t *profile = profile_descriptor(cfg->profile);
-    return profile && profile->backend == PROFILE_BACKEND_X10DRU_I_PLUS;
+    return profile && profile->backend != PROFILE_BACKEND_COMMAND_TEMPLATE;
 }
 
 static int uses_template_backend(const config_t *cfg)
@@ -322,8 +322,8 @@ static int validate_sensor(const config_t *cfg, const char *section,
         return -1;
     }
     int duty_max = profile->duty_max;
-    int temperature_min = uses_x10dru_backend(cfg) ? 0 : -50;
-    int temperature_max = uses_x10dru_backend(cfg)
+    int temperature_min = uses_local_ipmi_backend(cfg) ? 0 : -50;
+    int temperature_max = uses_local_ipmi_backend(cfg)
                               ? (!strcmp(section, "cpu") ? 125 : 100)
                               : 150;
     ok &= in_range("pwm_min", sensor->pwm_min, 0, duty_max);
@@ -345,34 +345,35 @@ static int validate_sensor(const config_t *cfg, const char *section,
                         section, point->temp, point->pwm);
                 ok = 0;
             }
-            if (uses_x10dru_backend(cfg) && i > 0 &&
+            if (uses_local_ipmi_backend(cfg) && i > 0 &&
                 point->temp == sensor->curve.points[i - 1].temp) {
-                log_err("[%s] supermicro_x10dru-i+ curve temperatures must "
-                        "increase", section);
+                log_err("[%s] %s curve temperatures must increase", section,
+                        profile->name);
                 ok = 0;
             }
-            if (uses_x10dru_backend(cfg) && i > 0 &&
+            if (uses_local_ipmi_backend(cfg) && i > 0 &&
                 point->pwm < sensor->curve.points[i - 1].pwm) {
-                log_err("[%s] supermicro_x10dru-i+ fan duty must not fall "
-                        "as temperature rises", section);
+                log_err("[%s] %s fan duty must not fall as temperature rises",
+                        section, profile->name);
                 ok = 0;
             }
         }
     }
-    if (uses_x10dru_backend(cfg) && sensor->pwm_max != 100) {
-        log_err("[%s] supermicro_x10dru-i+ requires pwm_max=100", section);
+    if (uses_local_ipmi_backend(cfg) && sensor->pwm_max != 100) {
+        log_err("[%s] %s requires pwm_max=100", section, profile->name);
         ok = 0;
     }
-    if (uses_x10dru_backend(cfg) && sensor->curve.n > 0 &&
+    if (uses_local_ipmi_backend(cfg) && sensor->curve.n > 0 &&
         sensor->curve.points[sensor->curve.n - 1].pwm != 100) {
-        log_err("[%s] supermicro_x10dru-i+ curve must end at 100%% duty",
-                section);
+        log_err("[%s] %s curve must end at 100%% duty", section,
+                profile->name);
         ok = 0;
     }
     if (!strcmp(section, "cpu")) {
-        if (uses_x10dru_backend(cfg) &&
+        if (uses_local_ipmi_backend(cfg) &&
             sensor->source != SOURCE_IPMI) {
-            log_err("[cpu] internal X10DRU-i+ sensor-source invariant failed");
+            log_err("[cpu] internal %s sensor-source invariant failed",
+                    profile->name);
             ok = 0;
         }
         if (uses_template_backend(cfg) && sensor->source == SOURCE_CMD &&
@@ -380,15 +381,15 @@ static int validate_sensor(const config_t *cfg, const char *section,
             log_err("[cpu] source=cmd and a non-empty sensor_cmd are required");
             ok = 0;
         }
-        if (uses_x10dru_backend(cfg) &&
-            sensor->expected_readings != 2) {
-            log_err("[cpu] supermicro_x10dru-i+ requires exactly two CPU "
-                    "readings");
+        if (uses_local_ipmi_backend(cfg) &&
+            sensor->expected_readings != (int)profile->cpu_sensor_count) {
+            log_err("[cpu] %s requires exactly %zu CPU readings",
+                    profile->name, profile->cpu_sensor_count);
             ok = 0;
         }
-        if (uses_x10dru_backend(cfg) && sensor->sensor_cmd) {
-            log_err("[cpu] supermicro_x10dru-i+ forbids sensor_cmd; CPU "
-                    "sensor reads are fixed to local IPMI");
+        if (uses_local_ipmi_backend(cfg) && sensor->sensor_cmd) {
+            log_err("[cpu] %s forbids sensor_cmd; CPU sensor reads are fixed "
+                    "to local IPMI", profile->name);
             ok = 0;
         }
         if (uses_template_backend(cfg) && sensor->source == SOURCE_IPMI) {
@@ -396,9 +397,9 @@ static int validate_sensor(const config_t *cfg, const char *section,
             ok = 0;
         }
     } else {
-        if (uses_x10dru_backend(cfg) &&
+        if (uses_local_ipmi_backend(cfg) &&
             sensor->source != SOURCE_DISK) {
-            log_err("[peri] supermicro_x10dru-i+ requires source=disk");
+            log_err("[peri] %s requires source=disk", profile->name);
             ok = 0;
         }
         if (sensor->source == SOURCE_CMD &&
@@ -406,9 +407,9 @@ static int validate_sensor(const config_t *cfg, const char *section,
             log_err("[peri] source=cmd requires a non-empty sensor_cmd");
             ok = 0;
         }
-        if (uses_x10dru_backend(cfg)) {
+        if (uses_local_ipmi_backend(cfg)) {
             if (sensor->sensor_cmd) {
-                log_err("[peri] supermicro_x10dru-i+ forbids sensor_cmd");
+                log_err("[peri] %s forbids sensor_cmd", profile->name);
                 ok = 0;
             }
             if (sensor->expected_disks <= 0) {
@@ -432,8 +433,8 @@ static int validate_sensor(const config_t *cfg, const char *section,
         log_err("[%s] fan_cmd needs exactly one safe %%02x, %%x, or %%d",
                 section);
         ok = 0;
-    } else if (uses_x10dru_backend(cfg) && sensor->fan_cmd) {
-        log_err("[%s] supermicro_x10dru-i+ forbids fan_cmd", section);
+    } else if (uses_local_ipmi_backend(cfg) && sensor->fan_cmd) {
+        log_err("[%s] %s forbids fan_cmd", section, profile->name);
         ok = 0;
     }
     return ok ? 0 : -1;
@@ -473,10 +474,11 @@ int config_load(config_t *cfg, const char *path)
     }
 
     int ok = 1;
-    if (uses_x10dru_backend(cfg)) {
+    const profile_descriptor_t *profile = profile_descriptor(cfg->profile);
+    if (uses_local_ipmi_backend(cfg)) {
         if (cfg->cpu.source_configured || cfg->disk.source_configured) {
-            log_err("supermicro_x10dru-i+ fixes CPU to local IPMI and disks "
-                    "to SMART; remove source from [cpu] and [peri]");
+            log_err("%s fixes CPU to local IPMI and disks to SMART; remove "
+                    "source from [cpu] and [peri]", profile->name);
             ok = 0;
         }
         cfg->cpu.source = SOURCE_IPMI;
@@ -497,27 +499,40 @@ int config_load(config_t *cfg, const char *path)
         log_err("ipmi_device must be a /dev/ipmi* path");
         ok = 0;
     }
-    if (uses_x10dru_backend(cfg) &&
+    if (uses_local_ipmi_backend(cfg) &&
         strcmp(cfg->ipmi_device, IPMIFAND_LOCAL_IPMI_DEVICE) != 0) {
-        log_err("supermicro_x10dru-i+ requires ipmi_device=%s",
+        log_err("%s requires ipmi_device=%s", profile->name,
                 IPMIFAND_LOCAL_IPMI_DEVICE);
+        ok = 0;
+    }
+    if (uses_local_ipmi_backend(cfg) &&
+        cfg->pwm_floor < profile->minimum_safe_duty) {
+        log_err("%s requires pwm_floor >= %d", profile->name,
+                profile->minimum_safe_duty);
+        ok = 0;
+    }
+    if (uses_local_ipmi_backend(cfg) &&
+        profile->required_fan_readings > 0 &&
+        cfg->expected_fans != profile->required_fan_readings) {
+        log_err("%s requires expected_fans=%d", profile->name,
+                profile->required_fan_readings);
         ok = 0;
     }
     if (validate_sensor(cfg, "cpu", &cfg->cpu) != 0 ||
         validate_sensor(cfg, "peri", &cfg->disk) != 0) {
         ok = 0;
     }
-    if (uses_x10dru_backend(cfg) &&
+    if (uses_local_ipmi_backend(cfg) &&
         (cfg->cpu.pwm_min < cfg->pwm_floor ||
          cfg->disk.pwm_min < cfg->pwm_floor)) {
         log_err("both source pwm_min values must be >= pwm_floor=%d",
                 cfg->pwm_floor);
         ok = 0;
     }
-    if (uses_x10dru_backend(cfg) &&
+    if (uses_local_ipmi_backend(cfg) &&
         (cfg->restore_cmd || cfg->restore_on_exit_configured)) {
-        log_err("supermicro_x10dru-i+ forbids restore_cmd and "
-                "restore_on_exit; inactive state is always Full/100");
+        log_err("%s forbids restore_cmd and restore_on_exit; inactive state "
+                "is always the profile's 100%% fail-safe", profile->name);
         ok = 0;
     }
     return ok ? 0 : -1;

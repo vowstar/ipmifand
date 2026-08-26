@@ -15,7 +15,7 @@ Depends: ${shlibs:Depends},
          ipmitool,
          smartmontools,
          kmod
-Description: fail-safe IPMI fan controller for Supermicro servers
- Small systemd-managed daemon that adjusts Supermicro fan zones from CPU and
- disk temperatures. It uses the local IPMI device and smartctl, avoiding BMC
- network credentials.
+Description: profile-gated fail-safe IPMI fan controller
+ Small systemd-managed daemon that adjusts supported Supermicro and ASRock Rack
+ fan controllers from CPU and disk temperatures. Built-in profiles use the
+ local IPMI device and smartctl without BMC network credentials.

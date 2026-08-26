@@ -10,7 +10,7 @@
 #include "command.h"
 #include "log.h"
 
-#define IPMI_MAX_ARGS 24
+#define IPMI_MAX_ARGS 32
 
 int ipmi_local_capture(char *const args[], char *output, size_t output_size,
                        int timeout_sec, int dry_run)

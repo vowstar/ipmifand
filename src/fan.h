@@ -8,7 +8,9 @@
 
 #include <signal.h>
 
-/* Load local-IPMI kernel modules for the Supermicro profile only. */
+#include "profile.h"
+
+/* Load local-IPMI kernel modules for a built-in local controller. */
 void fan_prepare_local_ipmi(int timeout_sec, int dry_run);
 
 /* Wait for the local IPMI character device and a responsive BMC. */
@@ -17,14 +19,14 @@ int fan_wait_ready(const char *device, int startup_timeout,
                    const volatile sig_atomic_t *stop);
 
 /*
- * Supermicro X10/X11 safety operations.  Duty is a percentage, strictly
- * 0..100.  fan_apply_pwm writes both zone 0 and zone 1 and verifies both via
- * raw readback before reporting success.
+ * Built-in local-IPMI safety operations. Duty is a percentage, strictly
+ * 0..100. The selected profile backend owns vendor framing and readback.
  */
-int fan_apply_pwm(int duty, int timeout_sec, int dry_run);
-int fan_verify_pwm(int expected_duty, int timeout_sec, int dry_run);
-int fan_verify_full_mode(int timeout_sec, int dry_run);
-int fan_force_full(int timeout_sec, int dry_run);
+int fan_apply_pwm(profile_backend_t backend, int duty, int timeout_sec,
+                  int dry_run);
+int fan_verify_state(profile_backend_t backend, int expected_duty,
+                     int timeout_sec, int dry_run);
+int fan_force_full(profile_backend_t backend, int timeout_sec, int dry_run);
 
 /* Require exactly expected_fans healthy RPM readings at or above min_rpm. */
 int fan_check_rpm(int expected_fans, int min_rpm, int timeout_sec,
