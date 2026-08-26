@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
-VERSION    ?= 0.3.0
+VERSION    ?= 0.3.1
 
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
@@ -70,6 +70,9 @@ $(TEST_BIN): tests/test_core.c $(SRC_DIR)/curve.o $(SRC_DIR)/command.o \
 	$(CC) $(CFLAGS) $(CPPFLAGS) -I$(SRC_DIR) -o $@ $^ $(LDLIBS)
 
 check: all $(TEST_BIN)
+	./tests/test_systemd_unit.sh $(UNIT) \
+		"$(SYSCONFDIR)/ipmifand/ipmifand.conf"
+	./tests/test_systemd_transaction.sh $(UNIT)
 	chmod 755 tests/fake-bin/ipmitool tests/fake-bin/smartctl
 	PATH="$(CURDIR)/tests/fake-bin:$$PATH" ./$(TEST_BIN)
 	./$(BIN) --check-config -c conf/ipmifand.conf

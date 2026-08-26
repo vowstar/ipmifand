@@ -61,6 +61,8 @@ make check
 `make check` covers curve evaluation, bounded process execution, the observed
 Supermicro SDR fan format, RPM failure, strict CPU output, four required disks,
 X10 mode/duty readback with a fake IPMI backend, and v0.2 config compatibility.
+It also rejects systemd units with network, device, or service dependencies and
+checks that the daemon is attached directly to `sysinit.target`.
 The `-n` path is one-shot and executes no `ipmitool` or `smartctl` command.
 The X10DRU-i+ config accepts no `source`, `sensor_cmd`, `fan_cmd`, or
 `restore_cmd`. The profile itself fixes CPU sensor reads to local IPMI and
@@ -82,27 +84,39 @@ sudo systemctl enable --now ipmifand.service
 There is exactly one daemon and one service. The configuration `profile` is the
 only hardware-behavior selector; the unit never names or assumes X10.
 
-The installed unit preserves the X10DRC deployment's network ordering by
-default. On an X10DRU-i+ host that must begin starting before `rc.local`,
-install the optional ordering-only drop-in and add the same service to
-`sysinit.target`:
+The complete unit is attached directly to `sysinit.target`. It declares no
+`After=`, `Wants=`, or `Requires=` relationship with networking, D-Bus, a
+device unit, or another business service. With `Type=simple`, PID 1 continues
+boot as soon as it forks the service process; it does not wait for BMC
+readiness. For `supermicro_x10dru-i+`, the daemon itself loads `ipmi_si` and
+`ipmi_devintf`, polls `/dev/ipmi0`, and verifies the local BMC before it
+establishes Full/100. If local IPMI is not ready, the daemon exits and systemd
+retries it. Once Full/100 is verified, later sensor or disk failures leave that
+fail-safe state in place. Command-template profiles retain their existing
+runtime behavior.
 
-```sh
-sudo install -Dm644 systemd/ipmifand-early-start.conf \
-  /etc/systemd/system/ipmifand.service.d/early-start.conf
-sudo systemctl daemon-reload
-sudo systemctl disable ipmifand.service
-sudo systemctl add-wants sysinit.target ipmifand.service
-sudo systemctl start ipmifand.service
-```
+PID 1 still supplies its normal infrastructure relationships to the service
+slice and journal socket. Both are early system units with
+`DefaultDependencies=no`; neither traverses `sysinit.target`, `basic.target`,
+D-Bus, or networking. The executable, configuration, tools, and modules must
+be available from the root filesystem, while `/run`, `/dev`, `/proc`, and
+`/sys` must already exist.
 
-The drop-in changes only boot ordering; it does not select a hardware profile.
-For `supermicro_x10dru-i+`, the daemon itself loads `ipmi_si` and
-`ipmi_devintf`, waits for the local BMC, and establishes Full/100 before
-lowering duty. The process records its active profile in a root-only `/run`
-marker. Abnormal systemd cleanup uses that marker rather than rereading a
-possibly changed configuration, and sends X10DRU-i+ raw commands only for the
-process that actually ran that profile.
+The unit deliberately does not use `dev-ipmi0.device`: older systemd/udev
+installations may not expose the character device as an active systemd device
+unit even when `/dev/ipmi0` exists. It also does not use `PrivateTmp`, whose
+implicit dependency on `systemd-tmpfiles-setup.service` is unnecessary here.
+The process records its active profile in a root-only `/run` marker. Abnormal
+systemd cleanup uses that marker rather than rereading a possibly changed
+configuration, and sends X10DRU-i+ raw commands only for the process that
+actually ran that profile.
+
+Version 0.3.0 documented an optional host drop-in at
+`/etc/systemd/system/ipmifand.service.d/early-start.conf`. That file is
+administrator-owned and package upgrades do not remove it. Before enabling
+0.3.1, compare it with the v0.3.0 example, remove it if it is unchanged, run
+`systemctl daemon-reload`, and re-enable `ipmifand.service` so the only enable
+link is under `sysinit.target.wants`.
 
 Files installed:
 
@@ -175,12 +189,9 @@ both zones at 100%. A successful result is already handled by the main process.
 
 Tagged releases attach an amd64 `.deb` built in Ubuntu 20.04 for compatibility
 with that system and newer Debian-family distributions. Installing the package
-adds the daemon, the single unit, the conffile, and the optional early-ordering
-drop-in as documentation. It does not enable or start the service. Review
-`/etc/ipmifand/ipmifand.conf` before activation.
-
-In a Debian package installation, the drop-in example is available at
-`/usr/share/doc/ipmifand/ipmifand-early-start.conf`.
+adds the daemon, the single early-boot unit, and the conffile. It does not
+enable or start the service. Review `/etc/ipmifand/ipmifand.conf` before
+activation.
 
 The Makefile remains `DESTDIR`, `PREFIX`, `SYSCONFDIR`, and `UNITDIR` aware for
 other packagers. A package can stage files without maintainer-side systemd

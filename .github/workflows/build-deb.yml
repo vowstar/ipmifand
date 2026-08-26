@@ -20,7 +20,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
             --no-install-recommends \
-            build-essential debhelper devscripts dpkg-dev git lintian
+            build-essential debhelper devscripts dpkg-dev git lintian systemd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -50,6 +50,16 @@ jobs:
           services=$(printf '%s\n' "$contents" | awk \
             '$6 ~ /lib\/systemd\/system\/.*[.]service$/ { print $6 }')
           test "$services" = './lib/systemd/system/ipmifand.service'
+          package_root=$(mktemp -d)
+          dpkg-deb -x ../ipmifand_*_*.deb "$package_root"
+          ./tests/test_systemd_unit.sh \
+            "$package_root/lib/systemd/system/ipmifand.service"
+          ./tests/test_systemd_transaction.sh \
+            "$package_root/lib/systemd/system/ipmifand.service"
+          test ! -e \
+            "$package_root/usr/share/doc/ipmifand/ipmifand-early-start.conf"
+          dpkg --unpack ../ipmifand_*_*.deb
+          systemd-analyze verify ipmifand.service
           lintian --profile debian ../ipmifand_*.changes
 
       - name: Collect artifacts

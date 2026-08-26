@@ -2,7 +2,8 @@ Source: ipmifand
 Section: admin
 Priority: optional
 Maintainer: Huang Rui <vowstar@gmail.com>
-Build-Depends: debhelper-compat (= 12)
+Build-Depends: debhelper-compat (= 12),
+               systemd
 Standards-Version: 4.5.1
 Rules-Requires-Root: no
 Homepage: https://github.com/vowstar/ipmifand

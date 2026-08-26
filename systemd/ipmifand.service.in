@@ -1,7 +1,9 @@
 [Unit]
 Description=Profile-driven IPMI fan daemon
 Documentation=https://github.com/vowstar/ipmifand
-After=network.target
+DefaultDependencies=no
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
 ConditionPathExists=@SYSCONFDIR@/ipmifand/ipmifand.conf
 
 [Service]
@@ -14,9 +16,6 @@ TimeoutStopSec=45s
 KillSignal=SIGTERM
 NoNewPrivileges=true
 ProtectHome=true
-PrivateTmp=true
-RuntimeDirectory=ipmifand
-RuntimeDirectoryMode=0700
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sysinit.target

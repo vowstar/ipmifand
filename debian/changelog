@@ -1,3 +1,11 @@
+ipmifand (0.3.1) unstable; urgency=high
+
+  * Remove the network ordering that could form an early-boot cycle.
+  * Use one sysinit unit while the daemon waits for local IPMI itself.
+  * Audit source and packaged units against dependency regressions.
+
+ -- Huang Rui <vowstar@gmail.com>  Wed, 26 Aug 2026 12:20:00 +0800
+
 ipmifand (0.3.0) unstable; urgency=medium
 
   * Add a fail-safe local-IPMI profile with verified dual-zone control.
